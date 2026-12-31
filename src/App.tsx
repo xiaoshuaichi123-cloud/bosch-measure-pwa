@@ -2,12 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { BottomToolbar } from './components/BottomToolbar';
 import { CameraCaptureModal } from './components/CameraCaptureModal';
+import { ChecklistModal } from './components/ChecklistModal';
 import { DataSafetyModal } from './components/DataSafetyModal';
 import { KeypadModal } from './components/KeypadModal';
 import { MeasureCanvas } from './components/MeasureCanvas';
 import { SettingsModal } from './components/SettingsModal';
 import { TextNoteModal } from './components/TextNoteModal';
 import { TopBleBar } from './components/TopBleBar';
+import {
+  createChecklistFromTemplate,
+  detectChecklistCategory,
+  getChecklistProgress,
+} from './data/checklists';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { ProjectListPage } from './pages/ProjectListPage';
 import {
@@ -22,7 +28,12 @@ import {
   exportSinglePhoto,
   type ExportProgress,
 } from './services/exporter';
-import { WakeLockController, triggerFeedback, vibrateMeasure } from './services/feedback';
+import {
+  WakeLockController,
+  primeSpeechSynthesis,
+  triggerFeedback,
+  vibrateMeasure,
+} from './services/feedback';
 import {
   addPhoto,
   createProject,
@@ -35,6 +46,7 @@ import {
   renamePhoto,
   renameProject,
   savePhotoAnnotations,
+  savePhotoChecklist,
   saveSettings,
   softDeletePhoto,
   softDeleteProject,
@@ -44,14 +56,25 @@ import {
   type Annotation,
   type AppSettings,
   type BleMeasurementEvent,
+  type ChecklistTemplateItem,
   type LineAnnotation,
+  type PhotoChecklist,
   type PhotoItem,
   type Point,
   type Project,
   type ProjectWithStats,
   type RectAnnotation,
+  type SpaceChecklistCategory,
   type ToolMode,
+  type TriClearanceData,
 } from './types/measure';
+import {
+  TRI_SLOT_LABELS,
+  applyTriSampleToLine,
+  getFirstEmptyTriSlot,
+  getNextTriSlotAfterFill,
+  getTriClearanceStats,
+} from './utils/clearance';
 
 type ViewMode = 'projects' | 'detail' | 'canvas';
 
@@ -82,7 +105,12 @@ export function App() {
   const [dataSafetyModal, setDataSafetyModal] = useState<'backup' | 'trash' | null>(null);
   const [dataBusy, setDataBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
   const [keypadTarget, setKeypadTarget] = useState<LineAnnotation | null>(null);
+  const [keypadTriSlot, setKeypadTriSlot] = useState<0 | 1 | 2>(0);
+  const [activeTriSlot, setActiveTriSlot] = useState<0 | 1 | 2>(0);
+  const [recentMinMax, setRecentMinMax] = useState<BleMeasurementEvent | null>(null);
+  const minMaxTimerRef = useRef<number | null>(null);
   const [textModal, setTextModal] = useState<{
     mode: 'new-text' | 'edit-text' | 'edit-rect-label';
     pos?: Point;
@@ -105,6 +133,7 @@ export function App() {
     activePhoto,
     annotations,
     selectedId,
+    activeTriSlot,
     settings,
     lastAnnotationTs: 0,
   });
@@ -114,6 +143,7 @@ export function App() {
   latestRef.current.activePhoto = activePhoto;
   latestRef.current.annotations = annotations;
   latestRef.current.selectedId = selectedId;
+  latestRef.current.activeTriSlot = activeTriSlot;
   latestRef.current.settings = settings;
 
   const wakeLockRef = useRef<WakeLockController | null>(null);
@@ -190,16 +220,63 @@ export function App() {
     [showToast]
   );
 
-  // 将测距数值写入指定尺寸线（含防误测锁定保护）
+  // 切换选中线时，若是三段净空线则自动定位到首个待测段
+  useEffect(() => {
+    if (!selectedId) return;
+    const target = annotations.find((a) => a.id === selectedId);
+    if (target && target.type === 'line' && target.triClearance) {
+      setActiveTriSlot(getFirstEmptyTriSlot(target.triClearance));
+    }
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 将测距数值写入指定尺寸线（支持普通线 + 三段净空校验 + 纯数字语音 + 超差预警）
   const applyMeasurementToLine = useCallback(
     (lineId: string, mm: number, source: 'ble' | 'sim') => {
       const cur = latestRef.current.annotations;
+      const s = latestRef.current.settings;
       const target = cur.find((a) => a.id === lineId && a.type === 'line');
-      if (!target) return false;
+      if (!target || target.type !== 'line') return false;
       if (target.locked) {
-        triggerFeedback(latestRef.current.settings);
+        triggerFeedback(s, mm);
         showToast(`当前尺寸已锁定，未覆盖（读数 ${mm} 已暂存顶栏）`, 2600);
         return false;
+      }
+
+      if (target.triClearance) {
+        const slot = latestRef.current.activeTriSlot;
+        const updatedLine = applyTriSampleToLine(
+          target,
+          slot,
+          mm,
+          s.clearanceToleranceMm,
+          source
+        );
+        const next = cur.map((a) => (a.id === lineId ? updatedLine : a));
+        applyAnnotations(next, true);
+        const stats = getTriClearanceStats(
+          updatedLine.triClearance,
+          s.clearanceToleranceMm
+        );
+        const nextSlot = stats
+          ? getNextTriSlotAfterFill(stats.samples, slot)
+          : slot;
+        setActiveTriSlot(nextSlot);
+
+        if (stats?.isOverTolerance) {
+          triggerFeedback(s, mm, { alert: true });
+          showToast(
+            `⚠ 三段极差 ${stats.spreadMm}mm ≥ ${stats.toleranceMm}mm！最小净空 ${stats.minMm}`,
+            3800
+          );
+        } else {
+          triggerFeedback(s, mm);
+          const minInfo =
+            stats && stats.filledCount >= 2 && stats.minMm !== null
+              ? ` · 最小 ${stats.minMm}`
+              : '';
+          showToast(`已填入「${TRI_SLOT_LABELS[slot]}」段 ${mm}${minInfo}`);
+        }
+        return true;
       }
 
       const next = cur.map((a) =>
@@ -208,12 +285,12 @@ export function App() {
           : a
       );
       applyAnnotations(next, true);
-      triggerFeedback(latestRef.current.settings);
+      triggerFeedback(s, mm);
 
-      const cal = latestRef.current.settings.calibrationOffsetMm;
+      const cal = s.calibrationOffsetMm;
       const calHint = cal ? ` (校准${cal > 0 ? `+${cal}` : cal})` : '';
 
-      if (latestRef.current.settings.autoAdvanceToNextEmpty) {
+      if (s.autoAdvanceToNextEmpty) {
         const nextEmpty = next.find(
           (a) =>
             a.type === 'line' &&
@@ -233,17 +310,19 @@ export function App() {
     [applyAnnotations, showToast]
   );
 
-  // 同步运行参数给 BLE 服务（自动同步指令 / 119mm机身补偿 / 校准固定偏移）
+  // 同步运行参数给 BLE 服务（自动同步指令 / 119mm机身补偿 / 校准固定偏移 / MinMax 策略）
   useEffect(() => {
     boschBle.configure({
       autoSyncHex: settings.autoSyncHex,
       remoteBodyOffsetMm: settings.remoteBodyOffsetMm,
       calibrationOffsetMm: settings.calibrationOffsetMm,
+      preferMinOnMinMaxFrame: settings.preferMinOnMinMaxFrame,
     });
   }, [
     settings.autoSyncHex,
     settings.remoteBodyOffsetMm,
     settings.calibrationOffsetMm,
+    settings.preferMinOnMinMaxFrame,
   ]);
 
   // 订阅 Bosch BLE 状态、心跳、提示和测距事件
@@ -264,6 +343,16 @@ export function App() {
         settings: s,
       } = latestRef.current;
       if (ro) return;
+      if (evt.minMm !== undefined && evt.maxMm !== undefined) {
+        setRecentMinMax(evt);
+        if (minMaxTimerRef.current !== null) {
+          window.clearTimeout(minMaxTimerRef.current);
+        }
+        minMaxTimerRef.current = window.setTimeout(() => {
+          setRecentMinMax(null);
+          minMaxTimerRef.current = null;
+        }, 15000);
+      }
       if (v === 'canvas' && sid) {
         const target = anns.find((a) => a.id === sid);
         if (target && target.type === 'line') {
@@ -282,7 +371,7 @@ export function App() {
                 return;
               }
             }
-            triggerFeedback(s);
+            triggerFeedback(s, evt.mm);
             showToast(`当前尺寸已锁定，未覆盖（读数 ${evt.mm} 已暂存顶栏）`, 2600);
             return;
           }
@@ -290,7 +379,7 @@ export function App() {
           return;
         }
       }
-      triggerFeedback(s);
+      triggerFeedback(s, evt.mm);
       showToast(`收到读数 ${evt.mm}（选中未锁定线后点顶栏即可填入）`, 2600);
     });
 
@@ -442,6 +531,7 @@ export function App() {
 
   // 蓝牙动作
   const handleConnect = async (acceptAll: boolean) => {
+    primeSpeechSynthesis();
     try {
       await boschBle.connect(acceptAll, settings.autoSyncHex);
       showToast('Bosch GLM 50-27 CG 已连接并激活同步');
@@ -454,6 +544,7 @@ export function App() {
   };
 
   const handleReconnect = async () => {
+    primeSpeechSynthesis();
     try {
       await boschBle.reconnect();
       showToast('蓝牙重连成功');
@@ -473,10 +564,95 @@ export function App() {
   };
 
   const handleSimulate = (customMm?: number) => {
+    primeSpeechSynthesis();
     boschBle.simulateMeasurement(customMm);
   };
 
+  const handleSimulateMinMax = (baseMm?: number) => {
+    primeSpeechSynthesis();
+    boschBle.simulateMinMaxMeasurement(baseMm);
+  };
+
+  const handleToggleTriMode = useCallback(
+    (lineId: string) => {
+      if (latestRef.current.readOnly) return;
+      const cur = latestRef.current.annotations;
+      const target = cur.find((a) => a.id === lineId && a.type === 'line');
+      if (!target || target.type !== 'line') return;
+      if (target.locked) {
+        showToast('该标注已锁定，无法切换三段模式', 2400);
+        return;
+      }
+
+      if (target.triClearance) {
+        const next = cur.map((a) =>
+          a.id === lineId && a.type === 'line'
+            ? { ...a, triClearance: undefined, updatedAt: Date.now() }
+            : a
+        );
+        applyAnnotations(next, true);
+        showToast('已关闭三段净空校验（保留当前最小净空值）');
+      } else {
+        const initTri: TriClearanceData = {
+          samples: [target.valueMm, null, null],
+          toleranceMm: latestRef.current.settings.clearanceToleranceMm,
+        };
+        const next = cur.map((a) =>
+          a.id === lineId && a.type === 'line'
+            ? { ...a, triClearance: initTri, updatedAt: Date.now() }
+            : a
+        );
+        applyAnnotations(next, true);
+        setActiveTriSlot(target.valueMm !== null ? 1 : 0);
+        showToast('已开启三段净空：连测上/中/下自动取最小净空');
+      }
+    },
+    [applyAnnotations, showToast]
+  );
+
+  const handleSaveChecklist = useCallback(
+    (nextChecklist: PhotoChecklist) => {
+      const photo = latestRef.current.activePhoto;
+      if (!photo || latestRef.current.readOnly) return;
+      setActivePhoto((prev) =>
+        prev && prev.id === photo.id
+          ? { ...prev, checklist: nextChecklist, updatedAt: nextChecklist.updatedAt }
+          : prev
+      );
+      setPhotos((prev) =>
+        prev.map((p) =>
+          p.id === photo.id
+            ? { ...p, checklist: nextChecklist, updatedAt: nextChecklist.updatedAt }
+            : p
+        )
+      );
+      void savePhotoChecklist(photo.id, nextChecklist).catch(() => {
+        showToast('检查清单保存失败，请重试', 3000);
+      });
+    },
+    [showToast]
+  );
+
+  const handleSaveChecklistTemplate = useCallback(
+    (category: SpaceChecklistCategory, items: ChecklistTemplateItem[]) => {
+      setSettings((prev) => {
+        const next: AppSettings = {
+          ...prev,
+          customChecklistTemplates: {
+            ...prev.customChecklistTemplates,
+            [category]: items,
+          },
+        };
+        saveSettings(next);
+        return next;
+      });
+      showToast('已同步保存为该空间默认检查项');
+    },
+    [showToast]
+  );
+
   const handleLaserMeasureAction = () => {
+    primeSpeechSynthesis();
     if (ble.connectionState === 'connected') {
       if (settings.remoteMode === 'sync-button') {
         void boschBle
@@ -666,6 +842,18 @@ export function App() {
   const handleRenamePhoto = async (photoId: string, name: string) => {
     if (readOnly) return;
     await renamePhoto(photoId, name);
+    const existingPhoto = photos.find((p) => p.id === photoId);
+    const hasManualChecks = existingPhoto?.checklist?.items.some((i) => i.checked || i.custom);
+    if (!hasManualChecks && !readOnly) {
+      const matchedCategory = detectChecklistCategory(name);
+      if (existingPhoto?.checklist && existingPhoto.checklist.category !== matchedCategory) {
+        const refreshed = createChecklistFromTemplate(
+          matchedCategory,
+          settings.customChecklistTemplates
+        );
+        await savePhotoChecklist(photoId, refreshed);
+      }
+    }
     if (activeProject) await refreshPhotos(activeProject.id);
     if (activePhoto?.id === photoId) {
       setActivePhoto({ ...activePhoto, name });
@@ -763,6 +951,7 @@ export function App() {
         hideUnitMm: settings.hideUnitMm,
         includeDesktopPackage: settings.includeDesktopPackageInZip,
         calibrationOffsetMm: settings.calibrationOffsetMm,
+        clearanceToleranceMm: settings.clearanceToleranceMm,
       });
       setExportProgress(null);
       if (result === 'shared') showToast('已唤起系统分享面板');
@@ -782,7 +971,8 @@ export function App() {
       const result = await exportSinglePhoto(
         project,
         latestPhoto,
-        settings.hideUnitMm
+        settings.hideUnitMm,
+        settings.clearanceToleranceMm
       );
       if (result === 'shared') showToast('已唤起分享');
       else if (result === 'downloaded') showToast('已保存标注图');
@@ -810,6 +1000,19 @@ export function App() {
   const activePhotoIndex = activePhoto
     ? photos.findIndex((p) => p.id === activePhoto.id)
     : -1;
+  const activeChecklist: PhotoChecklist | null = activePhoto
+    ? activePhoto.checklist ??
+      createChecklistFromTemplate(
+        detectChecklistCategory(activePhoto.name),
+        settings.customChecklistTemplates
+      )
+    : null;
+  const activeChecklistSummary =
+    view === 'canvas' && activePhoto?.checklist
+      ? getChecklistProgress(activePhoto.checklist)
+      : view === 'canvas' && activeChecklist
+      ? { checked: 0, total: activeChecklist.items.length, allRequiredDone: false }
+      : undefined;
 
   // 阅读模式看图翻页（上一张 / 下一张）
   const handleSwitchPhotoByOffset = useCallback(
@@ -868,6 +1071,10 @@ export function App() {
         }
         subtitle={view === 'projects' ? 'Bosch GLM 50-27 CG' : undefined}
         photoTitle={view === 'canvas' && activePhoto ? activePhoto.name : undefined}
+        checklistSummary={activeChecklistSummary}
+        onOpenChecklist={
+          view === 'canvas' && activePhoto ? () => setChecklistOpen(true) : undefined
+        }
         onSharePhoto={
           view === 'canvas' && activePhoto && activeProject
             ? () => void handleShareSingle(activeProject, activePhoto)
@@ -948,6 +1155,31 @@ export function App() {
             enableSnapGuide={settings.enableSnapGuide}
             showMagnifier={settings.showMagnifier}
             hideUnitMm={settings.hideUnitMm}
+            clearanceToleranceMm={settings.clearanceToleranceMm}
+            activeTriSlot={activeTriSlot}
+            onActiveTriSlotChange={setActiveTriSlot}
+            onToggleTriMode={handleToggleTriMode}
+            onEditTriSlot={(line, slot) => {
+              setActiveTriSlot(slot);
+              setKeypadTriSlot(slot);
+              setKeypadTarget(line);
+            }}
+            voiceEnabled={settings.voiceEnabled}
+            onToggleVoice={() => {
+              const next = !settings.voiceEnabled;
+              handleUpdateSettings({ voiceEnabled: next });
+              showToast(next ? '已开启纯数字语音播报' : '已关闭语音播报');
+            }}
+            recentMinMax={recentMinMax}
+            onApplyMinMaxValue={(mm) => {
+              if (!selectedId) {
+                showToast('请先选中一条未锁定的尺寸线');
+                return;
+              }
+              applyMeasurementToLine(selectedId, mm, 'ble');
+              setRecentMinMax(null);
+            }}
+            onDismissMinMax={() => setRecentMinMax(null)}
             readOnly={readOnly}
             bleConnected={ble.connectionState === 'connected'}
             bleCanReconnect={ble.canReconnect}
@@ -964,7 +1196,14 @@ export function App() {
             onSelect={setSelectedId}
             onToolChange={setTool}
             onAnnotationsChange={applyAnnotations}
-            onEditLineValue={(line) => setKeypadTarget(line)}
+            onEditLineValue={(line) => {
+              if (line.triClearance) {
+                setKeypadTriSlot(activeTriSlot);
+              } else {
+                setKeypadTriSlot(0);
+              }
+              setKeypadTarget(line);
+            }}
             onEditRectLabel={(rect: RectAnnotation) =>
               setTextModal({
                 mode: 'edit-rect-label',
@@ -1038,6 +1277,20 @@ export function App() {
         </div>
       )}
 
+      {/* 空间防漏检查清单（阅读模式下仍可只读查阅） */}
+      {view === 'canvas' && activePhoto && activeChecklist && (
+        <ChecklistModal
+          open={checklistOpen}
+          photoName={activePhoto.name}
+          checklist={activeChecklist}
+          customTemplates={settings.customChecklistTemplates}
+          readOnly={readOnly}
+          onChange={handleSaveChecklist}
+          onSaveTemplate={handleSaveChecklistTemplate}
+          onClose={() => setChecklistOpen(false)}
+        />
+      )}
+
       {/* 编辑类弹窗（阅读模式绝不挂载，彻底防止误修改） */}
       {!readOnly && (
         <>
@@ -1066,6 +1319,9 @@ export function App() {
             stepMm={settings.keypadStepMm}
             stepPresets={settings.customStepPresets}
             labelPresets={settings.customLineLabelPresets}
+            triClearance={keypadTarget?.triClearance}
+            initialTriSlot={keypadTriSlot}
+            clearanceToleranceMm={settings.clearanceToleranceMm}
             onStepChange={(step) => handleUpdateSettings({ keypadStepMm: step })}
             onQuickAddLabelPreset={(w) =>
               handleQuickAddPreset('customLineLabelPresets', w)
@@ -1087,6 +1343,31 @@ export function App() {
                     : a
                 );
                 applyAnnotations(next, true);
+              }
+              setKeypadTarget(null);
+            }}
+            onConfirmTri={(tri, minMm, label) => {
+              if (keypadTarget) {
+                const next = annotations.map((a) =>
+                  a.id === keypadTarget.id && a.type === 'line'
+                    ? {
+                        ...a,
+                        triClearance: tri,
+                        valueMm: minMm,
+                        label: label || undefined,
+                        source: 'manual' as const,
+                        updatedAt: Date.now(),
+                      }
+                    : a
+                );
+                applyAnnotations(next, true);
+                const stats = getTriClearanceStats(tri, settings.clearanceToleranceMm);
+                if (stats?.isOverTolerance) {
+                  showToast(
+                    `⚠ 三段极差 ${stats.spreadMm}mm ≥ ${stats.toleranceMm}mm！最小净空 ${stats.minMm}`,
+                    3600
+                  );
+                }
               }
               setKeypadTarget(null);
             }}
@@ -1160,6 +1441,7 @@ export function App() {
             onDisconnect={() => boschBle.disconnect()}
             onForgetDevice={() => boschBle.forgetRememberedDevice()}
             onSimulate={handleSimulate}
+            onSimulateMinMax={handleSimulateMinMax}
             onClearBleLogs={() => boschBle.clearLogs()}
             onOpenDataSafety={() => setDataSafetyModal('backup')}
             onClose={() => {

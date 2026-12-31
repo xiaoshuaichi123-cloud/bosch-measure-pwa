@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Download,
   ImagePlus,
   Pencil,
@@ -12,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { getChecklistProgress } from '../data/checklists';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { getPhotoThumbBlob } from '../services/storage';
 import type { PhotoItem, Project } from '../types/measure';
@@ -154,6 +156,7 @@ export function ProjectDetailPage({
               const filledCount = photo.annotations.filter(
                 (a) => a.type === 'line' && a.valueMm !== null
               ).length;
+              const cl = photo.checklist ? getChecklistProgress(photo.checklist) : null;
 
               return (
                 <div
@@ -192,8 +195,20 @@ export function ProjectDetailPage({
                     >
                       {photo.name}
                     </div>
-                    <div className="text-[10px] font-mono text-slate-500">
-                      {formatDateTimeShort(photo.createdAt)}
+                    <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500">
+                      <span>{formatDateTimeShort(photo.createdAt)}</span>
+                      {cl && cl.total > 0 && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            cl.allRequiredDone
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          <ClipboardCheck className="w-2.5 h-2.5" />
+                          {cl.allRequiredDone ? '清单✓' : `${cl.checked}/${cl.total}`}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center justify-between gap-1 pt-0.5">
                       {!readOnly ? (

@@ -1,4 +1,8 @@
 import JSZip from 'jszip';
+import {
+  DEFAULT_CLEARANCE_TOLERANCE_MM,
+  getTriClearanceStats,
+} from '../utils/clearance';
 import { drawAnnotations } from './renderer';
 import { getPhotoBlob, listPhotos } from './storage';
 import type {
@@ -76,7 +80,8 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality = 0.92): Promise<Bl
 /** 将单张照片与矢量标注无损合成高清 JPG */
 export async function renderAnnotatedPhoto(
   photo: PhotoItem,
-  hideUnitMm = true
+  hideUnitMm = true,
+  clearanceToleranceMm = DEFAULT_CLEARANCE_TOLERANCE_MM
 ): Promise<Blob> {
   const rawBlob = await getPhotoBlob(photo.id);
   if (!rawBlob) {
@@ -93,6 +98,7 @@ export async function renderAnnotatedPhoto(
     drawAnnotations(ctx, decoded.width, decoded.height, photo.annotations, {
       mode: 'export',
       hideUnitMm,
+      clearanceToleranceMm,
     });
     return await canvasToJpegBlob(canvas, 0.92);
   } finally {
@@ -157,6 +163,7 @@ export interface ExportZipOptions {
   hideUnitMm?: boolean;
   includeDesktopPackage?: boolean;
   calibrationOffsetMm?: number;
+  clearanceToleranceMm?: number;
 }
 
 function csvCell(value: string | number | boolean | null | undefined): string {
@@ -175,7 +182,10 @@ function formatIsoLocal(ts: number): string {
   )}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-function buildMeasurementsCsv(entries: DesktopPhotoEntry[]): string {
+function buildMeasurementsCsv(
+  entries: DesktopPhotoEntry[],
+  clearanceToleranceMm = DEFAULT_CLEARANCE_TOLERANCE_MM
+): string {
   const header = [
     '序号',
     '空间名称',
@@ -230,8 +240,18 @@ function buildMeasurementsCsv(entries: DesktopPhotoEntry[]): string {
 
     for (const ann of photo.annotations) {
       const valueMm = ann.type === 'line' && ann.valueMm !== null ? ann.valueMm : '';
-      const textOrLabel =
-        ann.type === 'text' ? ann.text : ann.label || '';
+      let textOrLabel = ann.type === 'text' ? ann.text : ann.label || '';
+      if (ann.type === 'line' && ann.triClearance) {
+        const tri = getTriClearanceStats(ann.triClearance, clearanceToleranceMm);
+        if (tri && tri.filledCount >= 1) {
+          const triSummary = `[三段:${tri.samplesText}${
+            tri.minMm !== null ? ` 最小:${tri.minMm}` : ''
+          }${tri.spreadMm !== null ? ` 差:${tri.spreadMm}mm` : ''}${
+            tri.isOverTolerance ? ' 超差' : ''
+          }]`;
+          textOrLabel = textOrLabel ? `${textOrLabel} ${triSummary}` : triSummary;
+        }
+      }
       const src =
         ann.type === 'line' && ann.source ? sourceLabelMap[ann.source] : '';
       rows.push(
@@ -276,6 +296,7 @@ export async function exportProjectAsZip(
   const hideUnitMm = opts.hideUnitMm ?? true;
   const includeDesktopPackage = opts.includeDesktopPackage ?? true;
   const calibrationOffsetMm = opts.calibrationOffsetMm ?? 0;
+  const clearanceToleranceMm = opts.clearanceToleranceMm ?? DEFAULT_CLEARANCE_TOLERANCE_MM;
 
   const photos = await listPhotos(project.id);
   if (photos.length === 0) {
@@ -311,7 +332,7 @@ export async function exportProjectAsZip(
         : `正在合成第 ${i + 1}/${photos.length} 张：${photo.name}`,
     });
 
-    const jpgBlob = await renderAnnotatedPhoto(photo, hideUnitMm);
+    const jpgBlob = await renderAnnotatedPhoto(photo, hideUnitMm, clearanceToleranceMm);
     folder.file(photoFileName, jpgBlob);
 
     if (includeDesktopPackage && rawFolder) {
@@ -341,6 +362,7 @@ export async function exportProjectAsZip(
         annotatedImage: photoFileName,
         rawImage: rawRelPath,
         annotations: photo.annotations,
+        ...(photo.checklist ? { checklist: photo.checklist } : {}),
       });
     }
   }
@@ -375,7 +397,7 @@ export async function exportProjectAsZip(
       photos: desktopPhotos,
     };
     folder.file('project.json', JSON.stringify(manifest, null, 2));
-    folder.file('measurements.csv', buildMeasurementsCsv(desktopPhotos));
+    folder.file('measurements.csv', buildMeasurementsCsv(desktopPhotos, clearanceToleranceMm));
   }
 
   onProgress?.({
@@ -408,9 +430,10 @@ export async function exportProjectAsZip(
 export async function exportSinglePhoto(
   project: Project,
   photo: PhotoItem,
-  hideUnitMm = true
+  hideUnitMm = true,
+  clearanceToleranceMm = DEFAULT_CLEARANCE_TOLERANCE_MM
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
-  const jpgBlob = await renderAnnotatedPhoto(photo, hideUnitMm);
+  const jpgBlob = await renderAnnotatedPhoto(photo, hideUnitMm, clearanceToleranceMm);
   const fileName = `${sanitizeFileName(project.name)}_${sanitizeFileName(photo.name)}.jpg`;
   return shareOrDownloadFile(jpgBlob, fileName, 'image/jpeg', `${project.name} - ${photo.name}`);
 }

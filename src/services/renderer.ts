@@ -1,3 +1,7 @@
+import {
+  DEFAULT_CLEARANCE_TOLERANCE_MM,
+  getTriClearanceStats,
+} from '../utils/clearance';
 import type {
   Annotation,
   LineAnnotation,
@@ -54,6 +58,8 @@ export interface DrawOptions {
   hideUnitMm?: boolean;
   /** 是否隐藏锁定小锁微标（阅读模式用） */
   hideLockIcons?: boolean;
+  /** 三段净空校验默认超差阈值 (mm) */
+  clearanceToleranceMm?: number;
 }
 
 function formatLineValue(ann: LineAnnotation, hideUnitMm: boolean): string {
@@ -160,13 +166,35 @@ function drawHandle(
   ctx.restore();
 }
 
+function getTriSubBadgeText(
+  ann: LineAnnotation,
+  mode: 'viewport' | 'export',
+  clearanceToleranceMm: number
+): { text: string; isAlert: boolean } | null {
+  const stats = getTriClearanceStats(ann.triClearance, clearanceToleranceMm);
+  if (!stats) return null;
+  if (stats.filledCount >= 2 && stats.spreadMm !== null) {
+    return stats.isOverTolerance
+      ? { text: `⚠差${stats.spreadMm} (${stats.samplesText})`, isAlert: true }
+      : { text: `${stats.samplesText} 差${stats.spreadMm}`, isAlert: false };
+  }
+  if (mode === 'viewport') {
+    return {
+      text: stats.filledCount === 1 ? `三段 1/3 (${stats.samplesText})` : '三段 0/3',
+      isAlert: false,
+    };
+  }
+  return null;
+}
+
 /** 计算线段文字实际中心与包围盒（含短线段法线偏移） */
 export function getLineLabelBounds(
   ann: LineAnnotation,
   imgW: number,
   imgH: number,
   unit: number,
-  hideUnitMm = true
+  hideUnitMm = true,
+  clearanceToleranceMm = DEFAULT_CLEARANCE_TOLERANCE_MM
 ): { cx: number; cy: number; w: number; h: number; angle: number; offsetAlongNormal: number } {
   const x1 = ann.p1.x * imgW;
   const y1 = ann.p1.y * imgH;
@@ -183,8 +211,11 @@ export function getLineLabelBounds(
   const mainText = formatLineValue(ann, hideUnitMm);
   const approxTextW = mainText.length * 10.6 * unit;
   const labelW = ann.label ? ann.label.length * 11 * unit : 0;
-  const w = Math.max(approxTextW, labelW, 38 * unit) + 12 * unit;
-  const h = (ann.label ? 36 : 24) * unit;
+  const triBadge = getTriSubBadgeText(ann, 'viewport', clearanceToleranceMm);
+  const triW = triBadge ? triBadge.text.length * 6.8 * unit : 0;
+  const w = Math.max(approxTextW, labelW, triW, 38 * unit) + 12 * unit;
+  const extraRows = (ann.label ? 1 : 0) + (triBadge ? 1 : 0);
+  const h = (24 + extraRows * 14) * unit;
 
   const arrowLen = Math.min(11.5 * unit, len * 0.28);
   const canBreakLine = len >= approxTextW + arrowLen * 2 + 18 * unit;
@@ -208,7 +239,8 @@ function drawLineAnnotation(
   selected: boolean,
   mode: 'viewport' | 'export',
   hideUnitMm: boolean,
-  hideLockIcons: boolean
+  hideLockIcons: boolean,
+  clearanceToleranceMm: number
 ): void {
   const x1 = ann.p1.x * imgW;
   const y1 = ann.p1.y * imgH;
@@ -224,6 +256,10 @@ function drawLineAnnotation(
   const nx = -uy;
   const ny = ux;
 
+  const triStats = getTriClearanceStats(ann.triClearance, clearanceToleranceMm);
+  const isTriAlert = Boolean(triStats?.isOverTolerance);
+  const triBadge = getTriSubBadgeText(ann, mode, clearanceToleranceMm);
+
   // 精细轻薄线条，最大化保留原图细节
   const lineW = (selected ? 2.4 : 1.75) * unit;
   const outlineW = lineW + 1.8 * unit;
@@ -238,6 +274,7 @@ function drawLineAnnotation(
   const mainText = formatLineValue(ann, hideUnitMm);
   const mainFontSize = (selected ? 18 : 17) * unit;
   const subFontSize = 11.5 * unit;
+  const triFontSize = 10.2 * unit;
 
   ctx.save();
   ctx.font = `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -271,8 +308,12 @@ function drawLineAnnotation(
     ctx.stroke();
   };
 
-  // 选中态微弱白光外晕
-  if (selected) {
+  // 超差预警红光晕 / 选中态外晕
+  if (isTriAlert) {
+    ctx.strokeStyle = 'rgba(244,63,94,0.48)';
+    ctx.lineWidth = outlineW + 3.8 * unit;
+    drawMainPaths();
+  } else if (selected) {
     ctx.strokeStyle = ann.locked ? 'rgba(251,191,36,0.38)' : 'rgba(255,255,255,0.34)';
     ctx.lineWidth = outlineW + 3.2 * unit;
     drawMainPaths();
@@ -284,7 +325,7 @@ function drawLineAnnotation(
   drawMainPaths();
 
   // 2. 高饱和细线芯
-  ctx.strokeStyle = ann.color;
+  ctx.strokeStyle = isTriAlert ? '#fb7185' : ann.color;
   ctx.lineWidth = lineW;
   drawMainPaths();
 
@@ -301,7 +342,7 @@ function drawLineAnnotation(
     ctx.lineTo(pLeftX, pLeftY);
     ctx.lineTo(pRightX, pRightY);
     ctx.closePath();
-    ctx.fillStyle = ann.color;
+    ctx.fillStyle = isTriAlert ? '#fb7185' : ann.color;
     ctx.fill();
     ctx.lineWidth = 1.1 * unit;
     ctx.strokeStyle = 'rgba(0,0,0,0.82)';
@@ -325,13 +366,33 @@ function drawLineAnnotation(
   ctx.textBaseline = 'middle';
 
   ctx.font = `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-  const mainFill = ann.valueMm !== null ? (selected ? '#ffffff' : ann.color) : '#fde047';
-  const mainY = ann.label ? -4 * unit : 0.5 * unit;
+  const mainFill = isTriAlert
+    ? '#ffe4e6'
+    : ann.valueMm !== null
+    ? selected
+      ? '#ffffff'
+      : ann.color
+    : '#fde047';
+  const mainY = ann.label || triBadge ? -4.5 * unit : 0.5 * unit;
   drawOutlinedText(ctx, mainText, 0, mainY, mainFill, 4.4 * unit);
 
+  let nextSubY = mainFontSize * 0.58 + 1 * unit;
   if (ann.label) {
     ctx.font = `700 ${subFontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
-    drawOutlinedText(ctx, ann.label, 0, mainFontSize * 0.58 + 1 * unit, '#ffffff', 3.4 * unit);
+    drawOutlinedText(ctx, ann.label, 0, nextSubY, '#ffffff', 3.4 * unit);
+    nextSubY += subFontSize * 1.12;
+  }
+
+  if (triBadge) {
+    ctx.font = `700 ${triFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", sans-serif`;
+    drawOutlinedText(
+      ctx,
+      triBadge.text,
+      0,
+      nextSubY,
+      triBadge.isAlert ? '#ff6b6b' : '#7dd3fc',
+      3.3 * unit
+    );
   }
 
   // 锁定微标（仅编辑画板显示，导出图与阅读模式保持纯净）
@@ -342,8 +403,8 @@ function drawLineAnnotation(
 
   // 5. 选中态手柄
   if (selected) {
-    drawHandle(ctx, x1, y1, ann.color, unit, Boolean(ann.locked));
-    drawHandle(ctx, x2, y2, ann.color, unit, Boolean(ann.locked));
+    drawHandle(ctx, x1, y1, isTriAlert ? '#fb7185' : ann.color, unit, Boolean(ann.locked));
+    drawHandle(ctx, x2, y2, isTriAlert ? '#fb7185' : ann.color, unit, Boolean(ann.locked));
   }
 
   ctx.restore();
@@ -465,6 +526,7 @@ export function drawAnnotations(
 ): void {
   const hideUnitMm = options.hideUnitMm ?? true;
   const hideLockIcons = options.hideLockIcons ?? false;
+  const clearanceToleranceMm = options.clearanceToleranceMm ?? DEFAULT_CLEARANCE_TOLERANCE_MM;
   const unit =
     options.mode === 'export'
       ? Math.max(1.2, Math.max(imgW, imgH) / 900)
@@ -498,7 +560,18 @@ export function drawAnnotations(
   for (const ann of [...normal, ...selected]) {
     const isSel = options.mode === 'viewport' && ann.id === options.selectedId;
     if (ann.type === 'line') {
-      drawLineAnnotation(ctx, ann, imgW, imgH, unit, isSel, options.mode, hideUnitMm, hideLockIcons);
+      drawLineAnnotation(
+        ctx,
+        ann,
+        imgW,
+        imgH,
+        unit,
+        isSel,
+        options.mode,
+        hideUnitMm,
+        hideLockIcons,
+        clearanceToleranceMm
+      );
     } else if (ann.type === 'rect') {
       drawRectAnnotation(ctx, ann, imgW, imgH, unit, isSel, options.mode, hideLockIcons);
     } else {
@@ -549,7 +622,8 @@ export function hitTestAnnotations(
   imgH: number,
   screenScale: number,
   selectedId: string | null,
-  hideUnitMm = true
+  hideUnitMm = true,
+  clearanceToleranceMm = DEFAULT_CLEARANCE_TOLERANCE_MM
 ): HitResult {
   const px = ptImg.x * imgW;
   const py = ptImg.y * imgH;
@@ -572,7 +646,7 @@ export function hitTestAnnotations(
   for (let i = annotations.length - 1; i >= 0; i--) {
     const ann = annotations[i];
     if (ann.type === 'line') {
-      const lb = getLineLabelBounds(ann, imgW, imgH, unit, hideUnitMm);
+      const lb = getLineLabelBounds(ann, imgW, imgH, unit, hideUnitMm, clearanceToleranceMm);
       const rx = px - lb.cx;
       const ry = py - lb.cy;
       const cos = Math.cos(-lb.angle);

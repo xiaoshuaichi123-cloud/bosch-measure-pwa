@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Delete, Plus, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Delete, Plus, X } from 'lucide-react';
 import { useVisualViewport } from '../hooks/useVisualViewport';
+import type { TriClearanceData } from '../types/measure';
+import {
+  DEFAULT_CLEARANCE_TOLERANCE_MM,
+  TRI_SLOT_LABELS,
+  getTriClearanceStats,
+  normalizeTriSamples,
+} from '../utils/clearance';
 
 interface KeypadModalProps {
   open: boolean;
@@ -9,10 +16,14 @@ interface KeypadModalProps {
   stepMm: number;
   stepPresets: number[];
   labelPresets: string[];
+  triClearance?: TriClearanceData;
+  initialTriSlot?: 0 | 1 | 2;
+  clearanceToleranceMm?: number;
   onStepChange: (step: number) => void;
   onQuickAddLabelPreset?: (word: string) => void;
   onRemoveLabelPreset?: (word: string) => void;
   onConfirm: (valueMm: number | null, label: string) => void;
+  onConfirmTri?: (tri: TriClearanceData, minMm: number | null, label: string) => void;
   onClose: () => void;
 }
 
@@ -25,10 +36,14 @@ export function KeypadModal({
   stepMm,
   stepPresets,
   labelPresets,
+  triClearance,
+  initialTriSlot = 0,
+  clearanceToleranceMm = DEFAULT_CLEARANCE_TOLERANCE_MM,
   onStepChange,
   onQuickAddLabelPreset,
   onRemoveLabelPreset,
   onConfirm,
+  onConfirmTri,
   onClose,
 }: KeypadModalProps) {
   const [text, setText] = useState('');
@@ -39,12 +54,25 @@ export function KeypadModal({
   const [addingPreset, setAddingPreset] = useState(false);
   const [newPresetDraft, setNewPresetDraft] = useState('');
   const [managingPresets, setManagingPresets] = useState(false);
+  const [triSamples, setTriSamples] = useState<[number | null, number | null, number | null]>([
+    null,
+    null,
+    null,
+  ]);
+  const [triSlot, setTriSlot] = useState<0 | 1 | 2>(0);
 
   const vp = useVisualViewport(open);
 
   useEffect(() => {
     if (open) {
-      setText(initialValueMm !== null ? String(initialValueMm) : '');
+      if (triClearance) {
+        const norm = normalizeTriSamples(triClearance.samples);
+        setTriSamples(norm);
+        setTriSlot(initialTriSlot);
+        setText(norm[initialTriSlot] !== null ? String(norm[initialTriSlot]) : '');
+      } else {
+        setText(initialValueMm !== null ? String(initialValueMm) : '');
+      }
       setLabel(initialLabel || '');
       setStepInput(String(stepMm > 0 ? stepMm : 10));
       setRemarkFocused(false);
@@ -53,9 +81,39 @@ export function KeypadModal({
       setNewPresetDraft('');
       setManagingPresets(false);
     }
-  }, [open, initialValueMm, initialLabel, stepMm]);
+  }, [open, initialValueMm, initialLabel, stepMm, triClearance, initialTriSlot]);
 
   if (!open) return null;
+
+  const parseDraftText = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = parseInt(trimmed, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  };
+
+  const liveTriSamples: [number | null, number | null, number | null] = [...triSamples];
+  if (triClearance) {
+    liveTriSamples[triSlot] = parseDraftText(text);
+  }
+  const liveTriStats = triClearance
+    ? getTriClearanceStats(
+        {
+          samples: liveTriSamples,
+          toleranceMm: triClearance.toleranceMm ?? clearanceToleranceMm,
+        },
+        clearanceToleranceMm
+      )
+    : null;
+
+  const handleSwitchTriSlot = (nextSlot: 0 | 1 | 2) => {
+    if (!triClearance || nextSlot === triSlot) return;
+    const updated: [number | null, number | null, number | null] = [...triSamples];
+    updated[triSlot] = parseDraftText(text);
+    setTriSamples(updated);
+    setTriSlot(nextSlot);
+    setText(updated[nextSlot] !== null ? String(updated[nextSlot]) : '');
+  };
 
   const activeStep = (() => {
     const n = parseInt(stepInput, 10);
@@ -95,6 +153,26 @@ export function KeypadModal({
   };
 
   const handleSubmit = () => {
+    if (triClearance && onConfirmTri) {
+      const updated: [number | null, number | null, number | null] = [...triSamples];
+      updated[triSlot] = parseDraftText(text);
+      const stats = getTriClearanceStats(
+        {
+          samples: updated,
+          toleranceMm: triClearance.toleranceMm ?? clearanceToleranceMm,
+        },
+        clearanceToleranceMm
+      );
+      onConfirmTri(
+        {
+          samples: updated,
+          toleranceMm: triClearance.toleranceMm ?? clearanceToleranceMm,
+        },
+        stats?.minMm ?? null,
+        label.trim()
+      );
+      return;
+    }
     const trimmed = text.trim();
     if (!trimmed) {
       onConfirm(null, label.trim());
@@ -134,7 +212,9 @@ export function KeypadModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm font-bold text-white">手动输入尺寸</h3>
+          <h3 className="text-sm font-bold text-white">
+            {triClearance ? '三段净空输入（自动取最小）' : '手动输入尺寸'}
+          </h3>
           <button
             type="button"
             onClick={onClose}
@@ -143,6 +223,52 @@ export function KeypadModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* 三段净空段位切换条 */}
+        {triClearance && liveTriStats && (
+          <div className="mb-2 space-y-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              {([0, 1, 2] as const).map((idx) => {
+                const active = triSlot === idx;
+                const val = liveTriStats.samples[idx];
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleSwitchTriSlot(idx)}
+                    className={`h-9 rounded-lg border text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
+                      active
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                        : 'bg-canvas-elevated border-canvas-border text-slate-300'
+                    }`}
+                  >
+                    <span>{TRI_SLOT_LABELS[idx]}</span>
+                    <span className="font-mono text-[11px]">
+                      {val !== null ? val : '待测'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center justify-between ${
+                liveTriStats.isOverTolerance
+                  ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                  : 'bg-[#0b1017] border-canvas-border text-sky-200'
+              }`}
+            >
+              <span>
+                最小净空：{liveTriStats.minMm !== null ? `${liveTriStats.minMm} mm` : '--'}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono">
+                {liveTriStats.isOverTolerance && <AlertTriangle className="w-3 h-3 text-rose-300" />}
+                {liveTriStats.spreadMm !== null
+                  ? `极差 ${liveTriStats.spreadMm}mm`
+                  : `阈值 ${liveTriStats.toleranceMm}mm`}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* 读数显示 */}
         <div className="bg-[#070a0e] border border-emerald-500/40 rounded-xl px-3.5 py-2 mb-2 flex items-baseline justify-between">

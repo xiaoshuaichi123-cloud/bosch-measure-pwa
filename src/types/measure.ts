@@ -15,6 +15,44 @@ export const ANNOTATION_COLORS = [
 
 export type AnnotationColor = (typeof ANNOTATION_COLORS)[number]['value'];
 
+export interface TriClearanceData {
+  /** 固定 3 段测值：上 / 中 / 下（mm，未测为 null） */
+  samples: [number | null, number | null, number | null];
+  /** 可选单线超差阈值覆盖 (mm)，缺省回退全局设置 */
+  toleranceMm?: number;
+}
+
+export type SpaceChecklistCategory =
+  | 'bedroom'
+  | 'dining'
+  | 'living'
+  | 'kitchen'
+  | 'bathroom'
+  | 'balcony';
+
+export interface ChecklistTemplateItem {
+  id: string;
+  label: string;
+  required?: boolean;
+  hint?: string;
+}
+
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  required?: boolean;
+  hint?: string;
+  checked: boolean;
+  checkedAt?: number;
+  custom?: boolean;
+}
+
+export interface PhotoChecklist {
+  category: SpaceChecklistCategory;
+  items: ChecklistItem[];
+  updatedAt: number;
+}
+
 export interface LineAnnotation {
   id: string;
   type: 'line';
@@ -25,6 +63,7 @@ export interface LineAnnotation {
   color: string;
   source?: 'ble' | 'manual' | 'sim';
   locked?: boolean;
+  triClearance?: TriClearanceData;
   updatedAt: number;
 }
 
@@ -58,6 +97,7 @@ export interface PhotoItem {
   width: number;
   height: number;
   annotations: Annotation[];
+  checklist?: PhotoChecklist;
   createdAt: number;
   updatedAt: number;
   /** 软删除时间戳（有值表示处于回收站） */
@@ -139,6 +179,14 @@ export interface AppSettings {
   customStepPresets: number[];
   /** 是否在导出项目 ZIP 时附带电脑端看图数据包（project.json、raw/原图、measurements.csv） */
   includeDesktopPackageInZip: boolean;
+  /** 是否开启纯逐位数字中文语音播报（如 2350 -> 二 三 五 零） */
+  voiceEnabled: boolean;
+  /** 三段净空校验默认超差预警阈值 (mm，默认 10mm) */
+  clearanceToleranceMm: number;
+  /** 收到 C0 55 10 0A Min/Max 连续帧时是否默认取最小值作为主读数 */
+  preferMinOnMinMaxFrame: boolean;
+  /** 自定义各空间默认防漏检查清单模板 */
+  customChecklistTemplates: Partial<Record<SpaceChecklistCategory, ChecklistTemplateItem[]>>;
   /** 上次全量备份时间戳 */
   lastBackupAt?: number;
 }
@@ -208,6 +256,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customLineLabelPresets: [...LINE_LABEL_PRESETS],
   customStepPresets: [...DEFAULT_STEP_PRESETS],
   includeDesktopPackageInZip: true,
+  voiceEnabled: true,
+  clearanceToleranceMm: 10,
+  preferMinOnMinMaxFrame: true,
+  customChecklistTemplates: {},
 };
 
 export interface DesktopPhotoEntry {
@@ -221,6 +273,7 @@ export interface DesktopPhotoEntry {
   annotatedImage: string;
   rawImage: string;
   annotations: Annotation[];
+  checklist?: PhotoChecklist;
 }
 
 export interface DesktopProjectManifest {
@@ -260,6 +313,9 @@ export interface BleMeasurementEvent {
   rawMm?: number;
   bodyOffsetAppliedMm?: number;
   calibrationOffsetMm?: number;
+  frameType?: number;
+  minMm?: number;
+  maxMm?: number;
 }
 
 export type BleConnectionState =

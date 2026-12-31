@@ -130,6 +130,7 @@ export class BoschBleService {
   private autoSyncHex = DEFAULT_AUTO_SYNC_HEX;
   private remoteBodyOffsetMm = DEFAULT_BODY_OFFSET_MM;
   private calibrationOffsetMm = 0;
+  private preferMinOnMinMaxFrame = true;
 
   // 完整帧去重（防止 indication 重传导致重复录入）
   private lastC055Hex = '';
@@ -188,6 +189,7 @@ export class BoschBleService {
     autoSyncHex?: string;
     remoteBodyOffsetMm?: number;
     calibrationOffsetMm?: number;
+    preferMinOnMinMaxFrame?: boolean;
   }): void {
     if (opts.autoSyncHex?.trim()) {
       this.autoSyncHex = opts.autoSyncHex.trim();
@@ -197,6 +199,9 @@ export class BoschBleService {
     }
     if (typeof opts.calibrationOffsetMm === 'number' && Number.isFinite(opts.calibrationOffsetMm)) {
       this.calibrationOffsetMm = Math.round(opts.calibrationOffsetMm);
+    }
+    if (typeof opts.preferMinOnMinMaxFrame === 'boolean') {
+      this.preferMinOnMinMaxFrame = opts.preferMinOnMinMaxFrame;
     }
   }
 
@@ -815,12 +820,48 @@ export class BoschBleService {
         return;
       }
 
-      const meters = view.getFloat32(7, true);
-      if (Number.isFinite(meters) && meters >= 0.02 && meters <= 150) {
+      const val1 = view.getFloat32(7, true);
+      const isValidMeters = (m: number) => Number.isFinite(m) && m >= 0.02 && m <= 150;
+
+      // 兼容 C0 55 10 0A 连续 Min/Max 多值帧及携带辅助浮点字段的 C0 55 帧
+      let rawMinMm: number | undefined;
+      let rawMaxMm: number | undefined;
+      const candidates: number[] = [];
+      if (isValidMeters(val1)) {
+        candidates.push(Math.round(val1 * 1000));
+      }
+
+      if (bytes.length >= 19) {
+        const val2 = view.getFloat32(11, true);
+        const val3 = view.getFloat32(15, true);
+        if (isValidMeters(val2)) candidates.push(Math.round(val2 * 1000));
+        if (isValidMeters(val3)) candidates.push(Math.round(val3 * 1000));
+
+        if (candidates.length >= 2) {
+          const minC = Math.min(...candidates);
+          const maxC = Math.max(...candidates);
+          if (frameType === 0x0a || maxC > minC) {
+            rawMinMm = minC;
+            rawMaxMm = maxC;
+          }
+        }
+      }
+
+      if (isValidMeters(val1) || rawMinMm !== undefined) {
         this.lastC055Hex = hex;
         this.lastC055Time = now;
-        const rawMm = Math.round(meters * 1000);
+        const primaryRawMm = isValidMeters(val1)
+          ? Math.round(val1 * 1000)
+          : (rawMinMm as number);
+        const minMm =
+          rawMinMm !== undefined ? Math.max(0, rawMinMm + this.calibrationOffsetMm) : undefined;
+        const maxMm =
+          rawMaxMm !== undefined ? Math.max(0, rawMaxMm + this.calibrationOffsetMm) : undefined;
+        const useMin =
+          frameType === 0x0a && this.preferMinOnMinMaxFrame && minMm !== undefined;
+        const rawMm = useMin && rawMinMm !== undefined ? rawMinMm : primaryRawMm;
         const finalMm = Math.max(0, rawMm + this.calibrationOffsetMm);
+
         this.dispatchMeasurement({
           mm: finalMm,
           meters: finalMm / 1000,
@@ -830,9 +871,12 @@ export class BoschBleService {
           rawMm,
           bodyOffsetAppliedMm: 0,
           calibrationOffsetMm: this.calibrationOffsetMm,
+          frameType,
+          minMm,
+          maxMm,
         });
       } else {
-        this.pushLog('RX', `收到 C0 55 帧(type=0x${frameType.toString(16)}) 距离越界: ${meters}`, hex);
+        this.pushLog('RX', `收到 C0 55 帧(type=0x${frameType.toString(16)}) 距离越界: ${val1}`, hex);
       }
       return;
     }
@@ -876,13 +920,44 @@ export class BoschBleService {
       offsetDetails.push(`校准${s}`);
     }
     const suffix = offsetDetails.length > 0 ? ` [${offsetDetails.join(', ')}]` : '';
-    this.pushLog(
-      'RX',
-      `[${evt.protocol}] ${evt.mm} mm (原${evt.rawMm ?? evt.mm}mm)${suffix}`,
-      evt.rawHex
-    );
+    const isMinMax = evt.minMm !== undefined && evt.maxMm !== undefined;
+    const tag = isMinMax ? `${evt.protocol}/MinMax` : evt.protocol;
+    const msg = isMinMax
+      ? `[${tag}] 主:${evt.mm} (最小:${evt.minMm} / 最大:${evt.maxMm})${suffix}`
+      : `[${tag}] ${evt.mm} mm (原${evt.rawMm ?? evt.mm}mm)${suffix}`;
+    this.pushLog('RX', msg, evt.rawHex);
     this.measurementListeners.forEach((cb) => cb(evt));
     this.emitState();
+  }
+
+  /** 内置模拟器：发送模拟 Min/Max 连续测距帧（用于无真机调试） */
+  simulateMinMaxMeasurement(baseMm?: number): BleMeasurementEvent {
+    const base =
+      typeof baseMm === 'number' && Number.isFinite(baseMm) && baseMm > 20
+        ? Math.round(baseMm)
+        : SIM_PRESETS_MM[Math.floor(Math.random() * SIM_PRESETS_MM.length)];
+    const rawMin = Math.max(20, base - 8);
+    const rawMax = base + 6;
+    const minMm = Math.max(0, rawMin + this.calibrationOffsetMm);
+    const maxMm = Math.max(0, rawMax + this.calibrationOffsetMm);
+    const primaryMm = this.preferMinOnMinMaxFrame
+      ? minMm
+      : Math.max(0, base + this.calibrationOffsetMm);
+    const evt: BleMeasurementEvent = {
+      mm: primaryMm,
+      meters: primaryMm / 1000,
+      rawHex: 'SIM_MINMAX_0A',
+      protocol: 'SIM',
+      timestamp: Date.now(),
+      rawMm: this.preferMinOnMinMaxFrame ? rawMin : base,
+      bodyOffsetAppliedMm: 0,
+      calibrationOffsetMm: this.calibrationOffsetMm,
+      frameType: 0x0a,
+      minMm,
+      maxMm,
+    };
+    this.dispatchMeasurement(evt);
+    return evt;
   }
 
   /** 内置模拟器：发送模拟测距读数用于无真机调试 */

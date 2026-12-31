@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bluetooth,
   Crosshair,
   Hand,
   Keyboard,
+  Layers,
   Loader2,
   Lock,
   Maximize2,
@@ -11,6 +13,8 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Unlock,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -19,9 +23,14 @@ import {
   hitTestAnnotations,
 } from '../services/renderer';
 import {
+  TRI_SLOT_LABELS,
+  getTriClearanceStats,
+} from '../utils/clearance';
+import {
   ANNOTATION_COLORS,
   createId,
   type Annotation,
+  type BleMeasurementEvent,
   type LineAnnotation,
   type Point,
   type RectAnnotation,
@@ -40,6 +49,16 @@ interface MeasureCanvasProps {
   enableSnapGuide: boolean;
   showMagnifier: boolean;
   hideUnitMm: boolean;
+  clearanceToleranceMm: number;
+  activeTriSlot: 0 | 1 | 2;
+  onActiveTriSlotChange: (slot: 0 | 1 | 2) => void;
+  onToggleTriMode: (lineId: string) => void;
+  onEditTriSlot: (line: LineAnnotation, slot: 0 | 1 | 2) => void;
+  voiceEnabled: boolean;
+  onToggleVoice: () => void;
+  recentMinMax: BleMeasurementEvent | null;
+  onApplyMinMaxValue: (mm: number) => void;
+  onDismissMinMax: () => void;
   readOnly?: boolean;
   bleConnected: boolean;
   bleCanReconnect: boolean;
@@ -93,6 +112,16 @@ export function MeasureCanvas({
   enableSnapGuide,
   showMagnifier,
   hideUnitMm,
+  clearanceToleranceMm,
+  activeTriSlot,
+  onActiveTriSlotChange,
+  onToggleTriMode,
+  onEditTriSlot,
+  voiceEnabled,
+  onToggleVoice,
+  recentMinMax,
+  onApplyMinMaxValue,
+  onDismissMinMax,
   readOnly = false,
   bleConnected,
   bleCanReconnect,
@@ -192,12 +221,14 @@ export function MeasureCanvas({
     magnifier: null as { screenX: number; screenY: number; pt: Point; color: string } | null,
     showMagnifier,
     hideUnitMm,
+    clearanceToleranceMm,
     readOnly,
   });
   stateRef.current.annotations = annotations;
   stateRef.current.selectedId = selectedId;
   stateRef.current.showMagnifier = showMagnifier;
   stateRef.current.hideUnitMm = hideUnitMm;
+  stateRef.current.clearanceToleranceMm = clearanceToleranceMm;
   stateRef.current.readOnly = readOnly;
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -274,6 +305,7 @@ export function MeasureCanvas({
       snapHint: stateRef.current.readOnly ? null : stateRef.current.snapHint,
       hideUnitMm: stateRef.current.hideUnitMm,
       hideLockIcons: stateRef.current.readOnly,
+      clearanceToleranceMm: stateRef.current.clearanceToleranceMm,
     });
 
     ctx.restore();
@@ -311,6 +343,7 @@ export function MeasureCanvas({
         scale: magScale,
         snapHint: stateRef.current.snapHint,
         hideUnitMm: stateRef.current.hideUnitMm,
+        clearanceToleranceMm: stateRef.current.clearanceToleranceMm,
       });
       ctx.restore();
 
@@ -379,7 +412,7 @@ export function MeasureCanvas({
   useEffect(() => {
     draftAnnotationsRef.current = null;
     scheduleRender();
-  }, [annotations, selectedId, showMagnifier, hideUnitMm, readOnly, imgLoaded, scheduleRender]);
+  }, [annotations, selectedId, showMagnifier, hideUnitMm, clearanceToleranceMm, readOnly, imgLoaded, scheduleRender]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -478,7 +511,8 @@ export function MeasureCanvas({
       ih,
       getTotalScale(),
       selectedId,
-      hideUnitMm
+      hideUnitMm,
+      clearanceToleranceMm
     );
 
     tapCandidateRef.current = {
@@ -940,6 +974,10 @@ export function MeasureCanvas({
 
   const selectedAnn = annotations.find((a) => a.id === selectedId) ?? null;
   const isLocked = Boolean(selectedAnn?.locked);
+  const selectedTriStats =
+    selectedAnn?.type === 'line' && selectedAnn.triClearance
+      ? getTriClearanceStats(selectedAnn.triClearance, clearanceToleranceMm)
+      : null;
 
   const handleSetColor = (color: string) => {
     if (!selectedAnn) return;
@@ -971,149 +1009,248 @@ export function MeasureCanvas({
         onWheel={handleWheel}
       />
 
-      {/* 顶部居中：极紧凑自动隐藏属性胶囊（默认仅 锁 + 单色圆点 + 改值，点色圆点展开5色） */}
+      {/* 顶部居中：常驻三段净空连测操作条 + 极紧凑自动隐藏属性胶囊 */}
       {!readOnly && selectedAnn && (
-        <div
-          className={`absolute left-1/2 -translate-x-1/2 top-2 z-20 flex flex-col items-center gap-1.5 transition-opacity duration-300 ${
-            hudVisible || colorPickerOpen
-              ? 'opacity-100'
-              : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#0e141d]/82 border border-white/15 shadow-xl backdrop-blur-md">
-            <button
-              type="button"
-              onClick={() => {
-                onToggleLock(selectedAnn.id);
-                bumpHud(false);
-              }}
-              className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-colors ${
-                isLocked
-                  ? 'bg-amber-400 text-[#1b1603]'
-                  : 'bg-white/10 text-slate-200'
-              }`}
-              title={isLocked ? '点击解锁' : '锁定防误操作'}
-            >
-              {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-              <span>{isLocked ? '已锁' : '锁'}</span>
-            </button>
+        <div className="absolute left-1/2 -translate-x-1/2 top-2 z-20 flex flex-col items-center gap-1.5 max-w-[94vw]">
+          {selectedAnn.type === 'line' && selectedTriStats && (
+            <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#0e141d]/92 border border-sky-400/45 shadow-xl backdrop-blur-md">
+              {([0, 1, 2] as const).map((slot) => {
+                const isActive = activeTriSlot === slot;
+                const val = selectedTriStats.samples[slot];
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => {
+                      if (isLocked) {
+                        onLockedBlocked('编辑三段测值');
+                        return;
+                      }
+                      if (isActive) {
+                        onEditTriSlot(selectedAnn, slot);
+                      } else {
+                        onActiveTriSlotChange(slot);
+                      }
+                    }}
+                    className={`h-7 px-2 rounded-full border text-[11px] font-bold flex items-center gap-0.5 active:scale-95 transition-colors ${
+                      isActive
+                        ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                        : 'bg-white/5 border-white/15 text-slate-300'
+                    }`}
+                    title={isActive ? `点击手动修改「${TRI_SLOT_LABELS[slot]}」段` : `切换到「${TRI_SLOT_LABELS[slot]}」段接收测距`}
+                  >
+                    <span>{TRI_SLOT_LABELS[slot]}</span>
+                    <span className="font-mono text-[10px]">{val !== null ? val : '-'}</span>
+                  </button>
+                );
+              })}
 
-            {/* 单色圆点按钮（点开才展开 5 色，极大减少遮挡） */}
-            <button
-              type="button"
-              onClick={() => {
-                if (isLocked) {
-                  onLockedBlocked('修改颜色');
-                  return;
-                }
-                const nextOpen = !colorPickerOpen;
-                setColorPickerOpen(nextOpen);
-                bumpHud(nextOpen);
-              }}
-              className={`w-7 h-7 rounded-full flex items-center justify-center bg-white/10 active:scale-95 ${
-                isLocked ? 'opacity-40' : ''
-              }`}
-              title="切换标注颜色"
-            >
-              <span
-                className="w-4 h-4 rounded-full border border-white/80"
-                style={{ backgroundColor: selectedAnn.color }}
-              />
-            </button>
-
-            {selectedAnn.type === 'line' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isLocked) onLockedBlocked('编辑数值');
-                  else onEditLineValue(selectedAnn);
-                }}
-                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
-                  isLocked
-                    ? 'bg-white/5 text-slate-500'
-                    : 'bg-emerald-500/25 text-emerald-200'
-                }`}
-              >
-                <Keyboard className="w-3 h-3" />
-                <span>{selectedAnn.valueMm !== null ? selectedAnn.valueMm : '填数'}</span>
-              </button>
-            )}
-
-            {selectedAnn.type === 'rect' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isLocked) onLockedBlocked('修改标签');
-                  else onEditRectLabel(selectedAnn);
-                }}
-                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
-                  isLocked ? 'bg-white/5 text-slate-500' : 'bg-sky-500/25 text-sky-200'
-                }`}
-              >
-                <Pencil className="w-3 h-3" />
-                <span>{selectedAnn.label || '标签'}</span>
-              </button>
-            )}
-
-            {selectedAnn.type === 'text' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isLocked) onLockedBlocked('修改文字');
-                  else onEditText(selectedAnn.id);
-                }}
-                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
-                  isLocked ? 'bg-white/5 text-slate-500' : 'bg-yellow-400/25 text-yellow-200'
-                }`}
-              >
-                <Pencil className="w-3 h-3" />
-                <span>改字</span>
-              </button>
-            )}
-          </div>
-
-          {/* 展开的 5 色小圆点面板 */}
-          {colorPickerOpen && !isLocked && (
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-[#0e141d]/90 border border-white/15 shadow-xl backdrop-blur-md">
-              {ANNOTATION_COLORS.map((c) => (
-                <button
-                  key={c.value}
-                  type="button"
-                  onClick={() => handleSetColor(c.value)}
-                  className={`w-6 h-6 rounded-full border-2 transition-transform active:scale-90 ${
-                    selectedAnn.color === c.value ? 'border-white scale-110' : 'border-transparent'
+              {selectedTriStats.spreadMm !== null ? (
+                <span
+                  className={`h-7 px-2 rounded-full text-[10px] font-extrabold font-mono flex items-center gap-0.5 shrink-0 ${
+                    selectedTriStats.isOverTolerance
+                      ? 'bg-rose-500/30 border border-rose-400/70 text-rose-200'
+                      : 'bg-sky-500/20 border border-sky-400/45 text-sky-200'
                   }`}
-                  style={{ backgroundColor: c.value }}
-                  title={c.name}
-                />
-              ))}
+                >
+                  {selectedTriStats.isOverTolerance && <AlertTriangle className="w-3 h-3" />}
+                  差{selectedTriStats.spreadMm}
+                </span>
+              ) : (
+                <span className="h-7 px-1.5 flex items-center text-[10px] font-mono text-slate-400 shrink-0">
+                  {selectedTriStats.filledCount}/3
+                </span>
+              )}
             </div>
           )}
+
+          <div
+            className={`flex flex-col items-center gap-1.5 transition-opacity duration-300 ${
+              hudVisible || colorPickerOpen
+                ? 'opacity-100'
+                : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#0e141d]/82 border border-white/15 shadow-xl backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleLock(selectedAnn.id);
+                  bumpHud(false);
+                }}
+                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-colors ${
+                  isLocked
+                    ? 'bg-amber-400 text-[#1b1603]'
+                    : 'bg-white/10 text-slate-200'
+                }`}
+                title={isLocked ? '点击解锁' : '锁定防误操作'}
+              >
+                {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                <span>{isLocked ? '已锁' : '锁'}</span>
+              </button>
+
+              {/* 单色圆点按钮（点开才展开 5 色，极大减少遮挡） */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (isLocked) {
+                    onLockedBlocked('修改颜色');
+                    return;
+                  }
+                  const nextOpen = !colorPickerOpen;
+                  setColorPickerOpen(nextOpen);
+                  bumpHud(nextOpen);
+                }}
+                className={`w-7 h-7 rounded-full flex items-center justify-center bg-white/10 active:scale-95 ${
+                  isLocked ? 'opacity-40' : ''
+                }`}
+                title="切换标注颜色"
+              >
+                <span
+                  className="w-4 h-4 rounded-full border border-white/80"
+                  style={{ backgroundColor: selectedAnn.color }}
+                />
+              </button>
+
+              {selectedAnn.type === 'line' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isLocked) onLockedBlocked('切换三段模式');
+                      else {
+                        onToggleTriMode(selectedAnn.id);
+                        bumpHud(false);
+                      }
+                    }}
+                    className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                      isLocked
+                        ? 'bg-white/5 text-slate-500'
+                        : selectedAnn.triClearance
+                        ? 'bg-sky-500/30 border border-sky-400/60 text-sky-200'
+                        : 'bg-white/10 text-slate-200'
+                    }`}
+                    title={selectedAnn.triClearance ? '关闭三段净空校验' : '开启三段净空校验（上/中/下取最小）'}
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>三段</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isLocked) onLockedBlocked('编辑数值');
+                      else onEditLineValue(selectedAnn);
+                    }}
+                    className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                      isLocked
+                        ? 'bg-white/5 text-slate-500'
+                        : 'bg-emerald-500/25 text-emerald-200'
+                    }`}
+                  >
+                    <Keyboard className="w-3 h-3" />
+                    <span>{selectedAnn.valueMm !== null ? selectedAnn.valueMm : '填数'}</span>
+                  </button>
+                </>
+              )}
+
+              {selectedAnn.type === 'rect' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isLocked) onLockedBlocked('修改标签');
+                    else onEditRectLabel(selectedAnn);
+                  }}
+                  className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                    isLocked ? 'bg-white/5 text-slate-500' : 'bg-sky-500/25 text-sky-200'
+                  }`}
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>{selectedAnn.label || '标签'}</span>
+                </button>
+              )}
+
+              {selectedAnn.type === 'text' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isLocked) onLockedBlocked('修改文字');
+                    else onEditText(selectedAnn.id);
+                  }}
+                  className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                    isLocked ? 'bg-white/5 text-slate-500' : 'bg-yellow-400/25 text-yellow-200'
+                  }`}
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>改字</span>
+                </button>
+              )}
+            </div>
+
+            {/* 展开的 5 色小圆点面板 */}
+            {colorPickerOpen && !isLocked && (
+              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-[#0e141d]/90 border border-white/15 shadow-xl backdrop-blur-md">
+                {ANNOTATION_COLORS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    onClick={() => handleSetColor(c.value)}
+                    className={`w-6 h-6 rounded-full border-2 transition-transform active:scale-90 ${
+                      selectedAnn.color === c.value ? 'border-white scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: c.value }}
+                    title={c.name}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* 右上角自动隐藏迷你控制浮标（平移 / 缩放复位） */}
+      {/* 右上角自动隐藏迷你控制浮标（平移 / 语音 / 缩放复位） */}
       <div
         className={`absolute right-2 top-2 flex flex-col gap-1.5 z-10 transition-opacity duration-300 ${
           hudVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         {!readOnly && (
-          <button
-            type="button"
-            onClick={() => {
-              onToolChange(tool === 'select' ? 'line' : 'select');
-              bumpHud(false);
-            }}
-            className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-lg active:scale-95 backdrop-blur-md ${
-              tool === 'select'
-                ? 'bg-emerald-500/90 border-emerald-300 text-[#052e16]'
-                : 'bg-[#0e141d]/75 border-white/15 text-slate-200'
-            }`}
-            title="单指平移/选择"
-          >
-            <Hand className="w-3.5 h-3.5" />
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                onToolChange(tool === 'select' ? 'line' : 'select');
+                bumpHud(false);
+              }}
+              className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-lg active:scale-95 backdrop-blur-md ${
+                tool === 'select'
+                  ? 'bg-emerald-500/90 border-emerald-300 text-[#052e16]'
+                  : 'bg-[#0e141d]/75 border-white/15 text-slate-200'
+              }`}
+              title="单指平移/选择"
+            >
+              <Hand className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onToggleVoice();
+                bumpHud(false);
+              }}
+              className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-lg active:scale-95 backdrop-blur-md ${
+                voiceEnabled
+                  ? 'bg-emerald-500/25 border-emerald-400/70 text-emerald-300'
+                  : 'bg-[#0e141d]/75 border-white/15 text-slate-400'
+              }`}
+              title={voiceEnabled ? '关闭纯数字语音播报' : '开启纯数字语音播报'}
+            >
+              {voiceEnabled ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </>
         )}
 
         <button
@@ -1152,6 +1289,38 @@ export function MeasureCanvas({
           {snapAxis === 'H' ? '— 水平已拉直' : '| 垂直已拉直'}
         </div>
       )}
+
+      {/* Min/Max 连续帧快捷选值胶囊 */}
+      {!readOnly &&
+        recentMinMax &&
+        recentMinMax.minMm !== undefined &&
+        recentMinMax.maxMm !== undefined && (
+          <div className="absolute left-2 bottom-9 z-20 flex items-center gap-1 px-2 py-1 rounded-full bg-[#0e141d]/92 border border-sky-400/50 shadow-xl backdrop-blur-md">
+            <span className="text-[10px] font-bold text-sky-300 mr-0.5">极值</span>
+            <button
+              type="button"
+              onClick={() => onApplyMinMaxValue(recentMinMax.minMm as number)}
+              className="h-6 px-2 rounded-full bg-emerald-500/25 border border-emerald-400/55 font-mono text-[10px] font-extrabold text-emerald-200 active:scale-95"
+            >
+              最小 {recentMinMax.minMm}
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyMinMaxValue(recentMinMax.maxMm as number)}
+              className="h-6 px-2 rounded-full bg-amber-500/20 border border-amber-400/55 font-mono text-[10px] font-extrabold text-amber-200 active:scale-95"
+            >
+              最大 {recentMinMax.maxMm}
+            </button>
+            <button
+              type="button"
+              onClick={onDismissMinMax}
+              className="w-5 h-5 rounded-full text-slate-400 flex items-center justify-center"
+              aria-label="关闭极值提示"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
 
       {/* 左下角极简单位说明角标 */}
       {hideUnitMm && (

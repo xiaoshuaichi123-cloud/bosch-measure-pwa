@@ -4,6 +4,7 @@ import {
   createId,
   type Annotation,
   type AppSettings,
+  type PhotoChecklist,
   type PhotoItem,
   type PhotoSummaryItem,
   type Project,
@@ -111,6 +112,23 @@ export function loadSettings(): AppSettings {
         : [...DEFAULT_SETTINGS.customStepPresets],
       includeDesktopPackageInZip:
         parsed.includeDesktopPackageInZip === false ? false : true,
+      voiceEnabled:
+        parsed.voiceEnabled === false ? false : true,
+      clearanceToleranceMm:
+        typeof parsed.clearanceToleranceMm === 'number' &&
+        Number.isFinite(parsed.clearanceToleranceMm) &&
+        parsed.clearanceToleranceMm >= 1 &&
+        parsed.clearanceToleranceMm <= 200
+          ? Math.round(parsed.clearanceToleranceMm)
+          : DEFAULT_SETTINGS.clearanceToleranceMm,
+      preferMinOnMinMaxFrame:
+        parsed.preferMinOnMinMaxFrame === false ? false : true,
+      customChecklistTemplates:
+        parsed.customChecklistTemplates &&
+        typeof parsed.customChecklistTemplates === 'object' &&
+        !Array.isArray(parsed.customChecklistTemplates)
+          ? parsed.customChecklistTemplates
+          : {},
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -445,6 +463,26 @@ export async function savePhotoAnnotations(
   if (!photo) return;
   const now = explicitUpdatedAt ?? Date.now();
   photo.annotations = annotations;
+  photo.updatedAt = now;
+  const tx = db.transaction(['photos', 'projects'], 'readwrite');
+  await tx.objectStore('photos').put(photo);
+  const project = await tx.objectStore('projects').get(photo.projectId);
+  if (project) {
+    project.updatedAt = now;
+    await tx.objectStore('projects').put(project);
+  }
+  await tx.done;
+}
+
+export async function savePhotoChecklist(
+  photoId: string,
+  checklist: PhotoChecklist
+): Promise<void> {
+  const db = await getDb();
+  const photo = await db.get('photos', photoId);
+  if (!photo) return;
+  const now = checklist.updatedAt || Date.now();
+  photo.checklist = { ...checklist, updatedAt: now };
   photo.updatedAt = now;
   const tx = db.transaction(['photos', 'projects'], 'readwrite');
   await tx.objectStore('photos').put(photo);

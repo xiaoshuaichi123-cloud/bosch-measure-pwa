@@ -5,6 +5,7 @@ import {
   BluetoothOff,
   BookOpen,
   ChevronLeft,
+  ClipboardCheck,
   Crosshair,
   Loader2,
   LogOut,
@@ -21,6 +22,8 @@ interface TopBleBarProps {
   /** 画板页紧凑展示当前照片名与导出图标，省去单独信息横条 */
   photoTitle?: string;
   onSharePhoto?: () => void;
+  checklistSummary?: { checked: number; total: number; allRequiredDone: boolean };
+  onOpenChecklist?: () => void;
   showBack?: boolean;
   onBack?: () => void;
   ble: BoschBleSnapshot;
@@ -43,6 +46,8 @@ export function TopBleBar({
   subtitle,
   photoTitle,
   onSharePhoto,
+  checklistSummary,
+  onOpenChecklist,
   showBack,
   onBack,
   ble,
@@ -137,6 +142,24 @@ export function TopBleBar({
               </div>
             )}
           </div>
+
+          {onOpenChecklist && (
+            <button
+              type="button"
+              onClick={onOpenChecklist}
+              className={`h-9 px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 shrink-0 active:scale-95 ${
+                checklistSummary?.allRequiredDone
+                  ? 'bg-emerald-500/20 border-emerald-400/55 text-emerald-200'
+                  : 'bg-sky-500/15 border-sky-400/45 text-sky-200'
+              }`}
+              title="查看量尺防漏清单"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              <span className="font-mono">
+                {checklistSummary ? `${checklistSummary.checked}/${checklistSummary.total}` : '清单'}
+              </span>
+            </button>
+          )}
 
           {onSharePhoto && (
             <button
@@ -346,8 +369,28 @@ export function TopBleBar({
           )}
         </div>
 
-        {/* 右侧：可选导出/模拟按钮 + 设置 */}
+        {/* 右侧：防漏清单 + 可选导出/模拟按钮 + 设置 */}
         <div className="flex items-center gap-1 shrink-0">
+          {onOpenChecklist && (
+            <button
+              type="button"
+              onClick={onOpenChecklist}
+              className={`h-8 px-1.5 rounded-lg border text-[10px] font-bold flex items-center gap-0.5 active:scale-95 ${
+                checklistSummary?.allRequiredDone
+                  ? 'bg-emerald-500/20 border-emerald-400/55 text-emerald-200'
+                  : 'bg-canvas-elevated border-canvas-border text-amber-200'
+              }`}
+              title="打开当前空间防漏清单"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              <span className="font-mono">
+                {checklistSummary && checklistSummary.total > 0
+                  ? `${checklistSummary.checked}/${checklistSummary.total}`
+                  : '清单'}
+              </span>
+            </button>
+          )}
+
           {onSharePhoto && (
             <button
               type="button"

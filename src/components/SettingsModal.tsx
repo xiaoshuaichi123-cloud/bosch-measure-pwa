@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Trash2,
   Unlock,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
@@ -23,6 +24,8 @@ import {
   DEFAULT_REMOTE_TRIGGER_HEX,
   type BoschBleSnapshot,
 } from '../services/boschBle';
+import { speakMeasureDigits } from '../services/feedback';
+import { CLEARANCE_TOLERANCE_PRESETS } from '../utils/clearance';
 import {
   ANNOTATION_COLORS,
   DEFAULT_LASER_FAB_POS,
@@ -43,6 +46,7 @@ interface SettingsModalProps {
   onDisconnect: () => void;
   onForgetDevice: () => void;
   onSimulate: (customMm?: number) => void;
+  onSimulateMinMax: (baseMm?: number) => void;
   onClearBleLogs: () => void;
   onOpenDataSafety: () => void;
   trashCount?: number;
@@ -59,6 +63,7 @@ export function SettingsModal({
   onDisconnect,
   onForgetDevice,
   onSimulate,
+  onSimulateMinMax,
   onClearBleLogs,
   onOpenDataSafety,
   trashCount = 0,
@@ -404,6 +409,96 @@ export function SettingsModal({
                 发送
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                const v = parseInt(simInput, 10);
+                onSimulateMinMax(Number.isFinite(v) && v > 20 ? v : undefined);
+              }}
+              className="w-full h-9 rounded-xl bg-sky-500/15 border border-sky-400/45 text-sky-200 text-[11px] font-bold flex items-center justify-center gap-1 active:scale-[0.98]"
+            >
+              模拟 C0 55 10 0A Min/Max 极值帧
+            </button>
+          </section>
+
+          {/* 防返工校验与语音播报 */}
+          <section className="space-y-3 pt-3 border-t border-canvas-border">
+            <h4 className="text-xs font-bold text-emerald-400">
+              防返工校验与纯数字语音
+            </h4>
+
+            <div className="rounded-xl bg-[#0b1017] border border-canvas-border p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-slate-100">纯逐位数字语音播报</div>
+                  <div className="text-[11px] text-slate-400">
+                    仅读「二 三 五 零」，不播千百十和毫米单位，盲测防打偏
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.voiceEnabled}
+                  onChange={(e) => onUpdateSettings({ voiceEnabled: e.target.checked })}
+                  className="w-5 h-5 accent-emerald-500 shrink-0"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => speakMeasureDigits(2350)}
+                className="h-8 px-3 rounded-lg bg-emerald-500/15 border border-emerald-500/45 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 active:scale-95"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                试听「2350」
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#0b1017] border border-canvas-border p-2.5 space-y-2">
+              <div>
+                <div className="text-xs font-bold text-slate-100">
+                  三段净空超差预警阈值 (mm)
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                  默认 10mm：参照定制收口余量经验（常规腻子/木作收口可消化 &lt;10mm，≥10mm 极差易出现缝隙或卡柜，自动红标+双震提醒）
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {CLEARANCE_TOLERANCE_PRESETS.map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => onUpdateSettings({ clearanceToleranceMm: val })}
+                    className={`h-8 px-2.5 rounded-lg border font-mono text-xs font-bold active:scale-95 ${
+                      settings.clearanceToleranceMm === val
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                        : 'bg-canvas-elevated border-canvas-border text-slate-300'
+                    }`}
+                  >
+                    {val}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={200}
+                  value={settings.clearanceToleranceMm}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (Number.isFinite(v) && v >= 1 && v <= 200) {
+                      onUpdateSettings({ clearanceToleranceMm: v });
+                    }
+                  }}
+                  className="ml-auto w-16 h-8 px-2 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs font-bold text-center text-white"
+                />
+              </div>
+            </div>
+
+            {toggleRow(
+              'Min/Max 连续帧默认取最小值',
+              '开启后收到 C0 55 10 0A 帧自动取最小净空写入当前线，同时保留快捷选值胶囊',
+              settings.preferMinOnMinMaxFrame,
+              (v) => onUpdateSettings({ preferMinOnMinMaxFrame: v })
+            )}
           </section>
 
           {/* 现场操作偏好 */}

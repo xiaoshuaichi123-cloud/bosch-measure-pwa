@@ -119,9 +119,13 @@ pixelY = point.y * imageNaturalHeight
 
 | `type` | 坐标字段 | 内容字段 | 其他字段 |
 |---|---|---|---|
-| `"line"` | `p1`, `p2` | `valueMm: number \| null`, `label?: string` | `color`, `source?: "ble" \| "manual" \| "sim"`, `locked?: boolean`, `updatedAt` |
+| `"line"` | `p1`, `p2` | `valueMm: number \| null`, `label?: string` | `color`, `source?: "ble" \| "manual" \| "sim"`, `locked?: boolean`, `triClearance?: { samples: [number \| null, number \| null, number \| null], toleranceMm?: number }`, `updatedAt` |
 | `"rect"` | `p1`, `p2` | `label?: string` | `color`, `locked?: boolean`, `updatedAt` |
 | `"text"` | `pos` | `text: string` | `color`, `locked?: boolean`, `updatedAt` |
+
+### 可选防返工扩展字段（v1.1 向后兼容，`schemaVersion` 仍为 `1`）
+- `LineAnnotation.triClearance`：三段净空（上 / 中 / 下）原始测值与单线超差阈值；`valueMm` 始终等于其中有效测值的最小值（最小净空）。
+- `photos[].checklist`：空间防漏检查清单 `{ category: "bedroom" | "dining" | "living" | "kitchen" | "bathroom" | "balcony", items: Array<{ id, label, required?, hint?, checked, checkedAt?, custom? }>, updatedAt }`。
 
 ---
 
