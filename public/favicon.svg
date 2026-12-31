@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#0b0f14"/>
+  <rect x="8" y="8" width="112" height="112" rx="22" fill="#121821" stroke="#22c55e" stroke-width="3" stroke-opacity="0.45"/>
+  <!-- 箭头尺寸线 -->
+  <line x1="22" y1="64" x2="106" y2="64" stroke="#22c55e" stroke-width="6" stroke-linecap="round"/>
+  <polygon points="18,64 34,54 34,74" fill="#22c55e"/>
+  <polygon points="110,64 94,54 94,74" fill="#22c55e"/>
+  <!-- 端点垂直刻度 -->
+  <line x1="18" y1="42" x2="18" y2="86" stroke="#facc15" stroke-width="4" stroke-linecap="round"/>
+  <line x1="110" y1="42" x2="110" y2="86" stroke="#facc15" stroke-width="4" stroke-linecap="round"/>
+  <!-- 中心激光准星 -->
+  <circle cx="64" cy="64" r="14" fill="#0b0f14" stroke="#22c55e" stroke-width="4"/>
+  <circle cx="64" cy="64" r="4.5" fill="#22c55e"/>
+</svg>

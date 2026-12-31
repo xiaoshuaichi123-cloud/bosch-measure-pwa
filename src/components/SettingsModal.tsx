@@ -1,0 +1,355 @@
+import { useState } from 'react';
+import {
+  Bluetooth,
+  BluetoothOff,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  DEFAULT_AUTO_SYNC_HEX,
+  DEFAULT_REMOTE_TRIGGER_HEX,
+  type BoschBleSnapshot,
+} from '../services/boschBle';
+import { ANNOTATION_COLORS, type AppSettings } from '../types/measure';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: AppSettings;
+  ble: BoschBleSnapshot;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onConnect: (acceptAll: boolean) => void;
+  onReconnect: () => void;
+  onDisconnect: () => void;
+  onSimulate: (customMm?: number) => void;
+  onClearBleLogs: () => void;
+  onOpenDataSafety: () => void;
+  trashCount?: number;
+  onClose: () => void;
+}
+
+export function SettingsModal({
+  open,
+  settings,
+  ble,
+  onUpdateSettings,
+  onConnect,
+  onReconnect,
+  onDisconnect,
+  onSimulate,
+  onClearBleLogs,
+  onOpenDataSafety,
+  trashCount = 0,
+  onClose,
+}: SettingsModalProps) {
+  const [simInput, setSimInput] = useState('1872');
+
+  if (!open) return null;
+
+  const isConnected = ble.connectionState === 'connected';
+
+  const toggleRow = (
+    label: string,
+    desc: string,
+    checked: boolean,
+    onChange: (v: boolean) => void
+  ) => (
+    <label className="flex items-center justify-between gap-3 py-2 cursor-pointer">
+      <div>
+        <div className="text-xs font-bold text-slate-100">{label}</div>
+        <div className="text-[11px] text-slate-400">{desc}</div>
+      </div>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="w-5 h-5 accent-emerald-500 shrink-0"
+      />
+    </label>
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-md max-h-[88vh] flex flex-col bg-[#111720] border-t sm:border border-canvas-border rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden safe-bottom"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-canvas-border flex items-center justify-between shrink-0">
+          <h3 className="text-sm font-bold text-white">设置与蓝牙调试</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-lg bg-canvas-elevated flex items-center justify-center text-slate-400"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-5 overflow-y-auto">
+          {/* 数据安全快捷入口 */}
+          <section>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenDataSafety();
+              }}
+              className="w-full h-12 px-3.5 rounded-xl bg-emerald-500/12 border border-emerald-500/45 text-emerald-200 text-xs font-extrabold flex items-center justify-between active:scale-[0.98]"
+            >
+              <span className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                数据安全中心（全量备份 / 恢复 / 回收站）
+              </span>
+              {trashCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-400 text-[#1b1603] font-mono text-[10px]">
+                  {trashCount}
+                </span>
+              )}
+            </button>
+          </section>
+
+          {/* 蓝牙连接管理 */}
+          <section className="space-y-2.5">
+            <h4 className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
+              Bosch GLM 50-27 CG 连接
+            </h4>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onConnect(false)}
+                className="h-10 rounded-xl bg-emerald-500 text-[#052e16] text-xs font-extrabold flex items-center justify-center gap-1.5"
+              >
+                <Bluetooth className="w-4 h-4" />
+                按博世 UUID 连接
+              </button>
+              <button
+                type="button"
+                onClick={() => onConnect(true)}
+                className="h-10 rounded-xl bg-canvas-elevated border border-canvas-border text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
+                扫描全部设备
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={!ble.canReconnect || isConnected}
+                onClick={onReconnect}
+                className="flex-1 h-9 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold disabled:opacity-40"
+              >
+                一键重连
+              </button>
+              <button
+                type="button"
+                disabled={!isConnected}
+                onClick={onDisconnect}
+                className="flex-1 h-9 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-40"
+              >
+                <BluetoothOff className="w-3.5 h-3.5" />
+                断开连接
+              </button>
+            </div>
+          </section>
+
+          {/* 模拟测距测试 */}
+          <section className="space-y-2 pt-3 border-t border-canvas-border">
+            <h4 className="text-xs font-bold text-yellow-300">
+              模拟测距数据（仅无真机调试，非真实激光）
+            </h4>
+            <p className="text-[11px] text-slate-400">
+              真正的远程激光测距请使用画板右下角绿色大按钮「激光测距」（发送 {settings.remoteTriggerHex} 触发实体测距仪）。
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => onSimulate()}
+                className="px-3 h-10 rounded-xl bg-yellow-400 text-[#1b1603] text-xs font-extrabold flex items-center gap-1 shrink-0"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                随机发送
+              </button>
+              <input
+                type="number"
+                inputMode="numeric"
+                value={simInput}
+                onChange={(e) => setSimInput(e.target.value)}
+                placeholder="输入 mm"
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-canvas-bg border border-canvas-border font-mono text-sm text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const v = parseInt(simInput, 10);
+                  if (Number.isFinite(v) && v > 0) onSimulate(v);
+                }}
+                className="px-3 h-10 rounded-xl bg-canvas-elevated border border-canvas-border text-xs font-bold text-yellow-300 shrink-0"
+              >
+                发送
+              </button>
+            </div>
+          </section>
+
+          {/* 现场操作偏好 */}
+          <section className="divide-y divide-canvas-border/60 pt-2 border-t border-canvas-border">
+            {toggleRow(
+              '隐藏数字后的 mm 单位',
+              '开启后标注仅显示纯数字更清爽，画板左下角与导出图右下角统一注明「单位: mm」',
+              settings.hideUnitMm,
+              (v) => onUpdateSettings({ hideUnitMm: v })
+            )}
+            {toggleRow(
+              '顶栏显示模拟测试按钮',
+              '默认关闭避免误点；仅在没有真机调试画板时建议开启',
+              settings.showSimButtonInBar,
+              (v) => onUpdateSettings({ showSimButtonInBar: v })
+            )}
+            {toggleRow(
+              '测距后自动跳选下一条空线',
+              '开启后每测完一条自动选中下一条未锁定空线；关闭则停留当前线方便重测覆盖',
+              settings.autoAdvanceToNextEmpty,
+              (v) => onUpdateSettings({ autoAdvanceToNextEmpty: v })
+            )}
+            {toggleRow(
+              '端点拖动局部放大镜',
+              '画线或微调端点时自动弹出 2.5x 十字准星放大镜',
+              settings.showMagnifier,
+              (v) => onUpdateSettings({ showMagnifier: v })
+            )}
+            {toggleRow(
+              '提示音（滴声）',
+              '蓝牙收到有效读数填入时播放离线合成提示音',
+              settings.soundEnabled,
+              (v) => onUpdateSettings({ soundEnabled: v })
+            )}
+            {toggleRow(
+              '震动反馈',
+              '蓝牙收到有效读数填入时短震 80ms',
+              settings.vibrateEnabled,
+              (v) => onUpdateSettings({ vibrateEnabled: v })
+            )}
+          </section>
+
+          {/* 默认颜色与照片分辨率 */}
+          <section className="space-y-3 pt-3 border-t border-canvas-border">
+            <div>
+              <div className="text-xs font-bold text-slate-200 mb-2">默认标注颜色</div>
+              <div className="flex items-center gap-2.5">
+                {ANNOTATION_COLORS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    onClick={() => onUpdateSettings({ defaultColor: c.value })}
+                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                      settings.defaultColor === c.value
+                        ? 'border-white scale-110'
+                        : 'border-transparent opacity-80'
+                    }`}
+                    style={{ backgroundColor: c.value }}
+                    title={c.name}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-bold text-slate-200 mb-1.5">新拍照/导入图片长边上限</div>
+              <select
+                value={settings.maxImageDimension}
+                onChange={(e) =>
+                  onUpdateSettings({ maxImageDimension: Number(e.target.value) })
+                }
+                className="w-full h-10 px-3 rounded-xl bg-canvas-bg border border-canvas-border text-xs text-slate-100"
+              >
+                <option value={2560}>高清推荐（2560px · 省内存微信秒发）</option>
+                <option value={2048}>均衡模式（2048px · 极快导出）</option>
+                <option value={0}>保留 100% 原始分辨率（注意大项目内存）</option>
+              </select>
+            </div>
+          </section>
+
+          {/* 自定义 HEX 协议指令 */}
+          <section className="space-y-2.5 pt-3 border-t border-canvas-border">
+            <h4 className="text-xs font-bold text-slate-300">固件自定义指令 (HEX)</h4>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                远程单次测距触发指令（默认 {DEFAULT_REMOTE_TRIGGER_HEX}）
+              </label>
+              <input
+                type="text"
+                value={settings.remoteTriggerHex}
+                onChange={(e) =>
+                  onUpdateSettings({ remoteTriggerHex: e.target.value.toUpperCase() })
+                }
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs text-emerald-300 uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Auto-Sync 握手指令（默认 {DEFAULT_AUTO_SYNC_HEX}）
+              </label>
+              <input
+                type="text"
+                value={settings.autoSyncHex}
+                onChange={(e) =>
+                  onUpdateSettings({ autoSyncHex: e.target.value.toUpperCase() })
+                }
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs text-sky-300 uppercase"
+              />
+            </div>
+          </section>
+
+          {/* 最近 BLE 原始通信日志 */}
+          <section className="space-y-2 pt-3 border-t border-canvas-border">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold text-slate-300">
+                最近 BLE 通信日志 ({ble.logs.length})
+              </h4>
+              <button
+                type="button"
+                onClick={onClearBleLogs}
+                className="text-[11px] text-slate-400 flex items-center gap-1 hover:text-rose-300"
+              >
+                <Trash2 className="w-3 h-3" />
+                清空
+              </button>
+            </div>
+            <div className="bg-[#070a0e] border border-canvas-border rounded-xl p-2.5 max-h-44 overflow-y-auto font-mono text-[10px] space-y-1">
+              {ble.logs.length === 0 ? (
+                <div className="text-slate-500 text-center py-3">暂无通信记录</div>
+              ) : (
+                ble.logs.map((entry, idx) => (
+                  <div key={`${entry.time}-${idx}`} className="break-all leading-relaxed">
+                    <span className="text-slate-500">[{entry.time}]</span>{' '}
+                    <span
+                      className={
+                        entry.type === 'RX'
+                          ? 'text-emerald-400 font-bold'
+                          : entry.type === 'TX'
+                          ? 'text-yellow-300 font-bold'
+                          : entry.type === 'ERR'
+                          ? 'text-rose-400 font-bold'
+                          : 'text-sky-400'
+                      }
+                    >
+                      [{entry.type}]
+                    </span>{' '}
+                    <span className="text-slate-200">{entry.message}</span>
+                    {entry.hex && (
+                      <span className="text-slate-400 ml-1">({entry.hex})</span>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

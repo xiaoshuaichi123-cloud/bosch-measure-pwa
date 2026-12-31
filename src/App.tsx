@@ -1,0 +1,1096 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Loader2, Share2 } from 'lucide-react';
+import { BottomToolbar } from './components/BottomToolbar';
+import { CameraCaptureModal } from './components/CameraCaptureModal';
+import { DataSafetyModal } from './components/DataSafetyModal';
+import { KeypadModal } from './components/KeypadModal';
+import { MeasureCanvas } from './components/MeasureCanvas';
+import { SettingsModal } from './components/SettingsModal';
+import { TextNoteModal } from './components/TextNoteModal';
+import { TopBleBar } from './components/TopBleBar';
+import { ProjectDetailPage } from './pages/ProjectDetailPage';
+import { ProjectListPage } from './pages/ProjectListPage';
+import {
+  clearEmergencyDraft,
+  ensurePersistentStorage,
+  loadEmergencyDraft,
+  saveEmergencyDraft,
+} from './services/backup';
+import { boschBle, type BoschBleSnapshot } from './services/boschBle';
+import {
+  exportProjectAsZip,
+  exportSinglePhoto,
+  type ExportProgress,
+} from './services/exporter';
+import { WakeLockController, triggerFeedback } from './services/feedback';
+import {
+  addPhoto,
+  createProject,
+  getDbStats,
+  getPhoto,
+  getPhotoBlob,
+  listPhotos,
+  listProjectsWithStats,
+  loadSettings,
+  renamePhoto,
+  renameProject,
+  savePhotoAnnotations,
+  saveSettings,
+  softDeletePhoto,
+  softDeleteProject,
+} from './services/storage';
+import {
+  createId,
+  type Annotation,
+  type AppSettings,
+  type BleMeasurementEvent,
+  type LineAnnotation,
+  type PhotoItem,
+  type Point,
+  type Project,
+  type ProjectWithStats,
+  type RectAnnotation,
+  type ToolMode,
+} from './types/measure';
+
+type ViewMode = 'projects' | 'detail' | 'canvas';
+
+export function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [ble, setBle] = useState<BoschBleSnapshot>(() => boschBle.getSnapshot());
+  const [heartbeatPulse, setHeartbeatPulse] = useState(0);
+  const [wakeLocked, setWakeLocked] = useState(false);
+
+  const [view, setView] = useState<ViewMode>('projects');
+  const [readOnly, setReadOnly] = useState(false);
+  const [projects, setProjects] = useState<ProjectWithStats[]>([]);
+  const [trashCount, setTrashCount] = useState(0);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [activeProject, setActiveProject] = useState<Project | null>(null);
+  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [activePhoto, setActivePhoto] = useState<PhotoItem | null>(null);
+  const [activePhotoBlob, setActivePhotoBlob] = useState<Blob | null>(null);
+
+  // 画板交互状态
+  const [tool, setTool] = useState<ToolMode>('line');
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<Annotation[][]>([]);
+
+  // 弹窗与提示
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dataSafetyModal, setDataSafetyModal] = useState<'backup' | 'trash' | null>(null);
+  const [dataBusy, setDataBusy] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [keypadTarget, setKeypadTarget] = useState<LineAnnotation | null>(null);
+  const [textModal, setTextModal] = useState<{
+    mode: 'new-text' | 'edit-text' | 'edit-rect-label';
+    pos?: Point;
+    id?: string;
+    initialText: string;
+  } | null>(null);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // 隐藏文件选择输入（系统相机兜底 / 相册多选）
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+
+  // 最新引用供蓝牙与生命周期回调读取
+  const latestRef = useRef({
+    view,
+    readOnly,
+    activeProject,
+    activePhoto,
+    annotations,
+    selectedId,
+    settings,
+    lastAnnotationTs: 0,
+  });
+  latestRef.current.view = view;
+  latestRef.current.readOnly = readOnly;
+  latestRef.current.activeProject = activeProject;
+  latestRef.current.activePhoto = activePhoto;
+  latestRef.current.annotations = annotations;
+  latestRef.current.selectedId = selectedId;
+  latestRef.current.settings = settings;
+
+  const wakeLockRef = useRef<WakeLockController | null>(null);
+
+  const showToast = useCallback((msg: string, duration = 2200) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+  }, []);
+
+  // 刷新项目列表与回收站统计
+  const refreshProjects = useCallback(async () => {
+    setLoadingProjects(true);
+    try {
+      const [list, stats] = await Promise.all([
+        listProjectsWithStats(),
+        getDbStats(),
+      ]);
+      setTrashCount(stats.trashCount);
+      setProjects((prev) => {
+        prev.forEach((p) => {
+          if (p.coverThumbUrl) URL.revokeObjectURL(p.coverThumbUrl);
+        });
+        return list;
+      });
+    } finally {
+      setLoadingProjects(false);
+    }
+  }, []);
+
+  const refreshPhotos = useCallback(async (projectId: string) => {
+    const [list, stats] = await Promise.all([
+      listPhotos(projectId),
+      getDbStats(),
+    ]);
+    setPhotos(list);
+    setTrashCount(stats.trashCount);
+  }, []);
+
+  // 持久化更新当前照片标注（先写紧急草稿，落库完成后清除）
+  const applyAnnotations = useCallback(
+    (next: Annotation[], recordHistory: boolean) => {
+      if (latestRef.current.readOnly) return;
+      if (recordHistory) {
+        setUndoStack((prev) => {
+          const updated = [...prev, latestRef.current.annotations];
+          return updated.length > 30 ? updated.slice(updated.length - 30) : updated;
+        });
+      }
+      const ts = Date.now();
+      latestRef.current.lastAnnotationTs = ts;
+      setAnnotations(next);
+      const photo = latestRef.current.activePhoto;
+      if (photo) {
+        saveEmergencyDraft(photo.id, next, ts);
+        void savePhotoAnnotations(photo.id, next, ts)
+          .then(() => {
+            if (latestRef.current.lastAnnotationTs === ts) {
+              clearEmergencyDraft(photo.id);
+            }
+            setPhotos((prev) =>
+              prev.map((p) =>
+                p.id === photo.id ? { ...p, annotations: next, updatedAt: ts } : p
+              )
+            );
+          })
+          .catch(() => {
+            showToast('本地保存异常，请勿关闭页面并及时全量备份！', 4000);
+          });
+      }
+    },
+    [showToast]
+  );
+
+  // 将测距数值写入指定尺寸线（含防误测锁定保护）
+  const applyMeasurementToLine = useCallback(
+    (lineId: string, mm: number, source: 'ble' | 'sim') => {
+      const cur = latestRef.current.annotations;
+      const target = cur.find((a) => a.id === lineId && a.type === 'line');
+      if (!target) return false;
+      if (target.locked) {
+        triggerFeedback(latestRef.current.settings);
+        showToast(`当前尺寸已锁定，未覆盖（读数 ${mm} 已暂存顶栏）`, 2600);
+        return false;
+      }
+
+      const next = cur.map((a) =>
+        a.id === lineId && a.type === 'line'
+          ? { ...a, valueMm: mm, source, updatedAt: Date.now() }
+          : a
+      );
+      applyAnnotations(next, true);
+      triggerFeedback(latestRef.current.settings);
+
+      if (latestRef.current.settings.autoAdvanceToNextEmpty) {
+        const nextEmpty = next.find(
+          (a) =>
+            a.type === 'line' &&
+            a.id !== lineId &&
+            !a.locked &&
+            a.valueMm === null
+        );
+        if (nextEmpty) {
+          setSelectedId(nextEmpty.id);
+          showToast(`已填入 ${mm}，已跳至下一条空线`);
+          return true;
+        }
+      }
+      showToast(`已填入 ${mm}`);
+      return true;
+    },
+    [applyAnnotations, showToast]
+  );
+
+  // 订阅 Bosch BLE 状态、心跳和测距事件
+  useEffect(() => {
+    boschBle.setAutoSyncHex(settings.autoSyncHex);
+    const unsubState = boschBle.subscribeState(setBle);
+    const unsubHb = boschBle.subscribeHeartbeat(() => {
+      setHeartbeatPulse((n) => n + 1);
+    });
+    const unsubMeas = boschBle.subscribeMeasurement((evt: BleMeasurementEvent) => {
+      const {
+        view: v,
+        readOnly: ro,
+        selectedId: sid,
+        annotations: anns,
+        settings: s,
+      } = latestRef.current;
+      // 阅读模式下完全忽略测距写入，避免误改或打扰翻阅
+      if (ro) return;
+      if (v === 'canvas' && sid) {
+        const target = anns.find((a) => a.id === sid);
+        if (target && target.type === 'line') {
+          if (target.locked) {
+            if (s.autoAdvanceToNextEmpty) {
+              const nextEmpty = anns.find(
+                (a) => a.type === 'line' && !a.locked && a.valueMm === null
+              );
+              if (nextEmpty) {
+                setSelectedId(nextEmpty.id);
+                applyMeasurementToLine(
+                  nextEmpty.id,
+                  evt.mm,
+                  evt.protocol === 'SIM' ? 'sim' : 'ble'
+                );
+                return;
+              }
+            }
+            triggerFeedback(s);
+            showToast(`当前尺寸已锁定，未覆盖（读数 ${evt.mm} 已暂存顶栏）`, 2600);
+            return;
+          }
+          applyMeasurementToLine(target.id, evt.mm, evt.protocol === 'SIM' ? 'sim' : 'ble');
+          return;
+        }
+      }
+      triggerFeedback(s);
+      showToast(`收到读数 ${evt.mm}（选中未锁定线后点顶栏即可填入）`, 2600);
+    });
+
+    return () => {
+      unsubState();
+      unsubHb();
+      unsubMeas();
+    };
+  }, [applyMeasurementToLine, showToast]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 启动：申请持久存储 + 检查紧急草稿自动恢复 + 加载项目
+  useEffect(() => {
+    const wl = new WakeLockController(setWakeLocked);
+    wakeLockRef.current = wl;
+
+    void (async () => {
+      await ensurePersistentStorage();
+      const draft = loadEmergencyDraft();
+      if (draft) {
+        const existing = await getPhoto(draft.photoId);
+        if (existing && !existing.deletedAt && draft.updatedAt > existing.updatedAt) {
+          await savePhotoAnnotations(draft.photoId, draft.annotations, draft.updatedAt);
+          showToast(`已自动恢复“${existing.name}”异常退出前的未保存标注`, 3600);
+        }
+        clearEmergencyDraft(draft.photoId);
+      }
+      await refreshProjects();
+    })();
+
+    return () => {
+      wl.dispose();
+    };
+  }, [refreshProjects, showToast]);
+
+  // 异常退出/切后台兜底：立即将当前画板写入紧急草稿（阅读模式跳过）
+  useEffect(() => {
+    const flushDraft = () => {
+      const {
+        view: v,
+        readOnly: ro,
+        activePhoto: ph,
+        annotations: anns,
+        lastAnnotationTs,
+      } = latestRef.current;
+      if (v === 'canvas' && ph && !ro) {
+        const ts = Math.max(lastAnnotationTs, Date.now());
+        saveEmergencyDraft(ph.id, anns, ts);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushDraft();
+    };
+    window.addEventListener('pagehide', flushDraft);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // 导出/备份/恢复进行中防误关提醒
+  useEffect(() => {
+    if (!dataBusy && !exportProgress) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dataBusy, exportProgress]);
+
+  // 进入画板自动申请屏幕常亮，离开释放
+  useEffect(() => {
+    if (view === 'canvas') {
+      void wakeLockRef.current?.enable();
+    } else {
+      void wakeLockRef.current?.disable();
+    }
+  }, [view]);
+
+  // 进入/退出阅读模式
+  const handleEnterReadOnly = () => {
+    setSettingsOpen(false);
+    setDataSafetyModal(null);
+    setCameraOpen(false);
+    setKeypadTarget(null);
+    setTextModal(null);
+    setSelectedId(null);
+    setReadOnly(true);
+    showToast('已进入阅读模式（仅支持翻阅查看，所有编辑已禁用）');
+  };
+
+  const handleExitReadOnly = () => {
+    setReadOnly(false);
+    showToast('已退出阅读模式，恢复编辑功能');
+  };
+
+  // 更新设置
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettings(next);
+      if (patch.autoSyncHex) {
+        boschBle.setAutoSyncHex(patch.autoSyncHex);
+      }
+      return next;
+    });
+  };
+
+  // 蓝牙动作
+  const handleConnect = async (acceptAll: boolean) => {
+    try {
+      await boschBle.connect(acceptAll, settings.autoSyncHex);
+      showToast('Bosch GLM 50-27 CG 已连接并激活同步');
+    } catch (err) {
+      const error = err as Error;
+      if (error.name !== 'NotFoundError') {
+        showToast(`连接失败：${error.message}`, 3000);
+      }
+    }
+  };
+
+  const handleReconnect = async () => {
+    try {
+      await boschBle.reconnect();
+      showToast('蓝牙重连成功');
+    } catch (err) {
+      const error = err as Error;
+      showToast(`重连失败：${error.message}（请先唤醒测距仪）`, 3000);
+    }
+  };
+
+  const handleTriggerMeasure = async () => {
+    try {
+      await boschBle.triggerRemoteMeasure(settings.remoteTriggerHex);
+    } catch (err) {
+      const error = err as Error;
+      showToast(`远程测距失败：${error.message}`);
+    }
+  };
+
+  const handleSimulate = (customMm?: number) => {
+    boschBle.simulateMeasurement(customMm);
+  };
+
+  const handleLaserMeasureAction = () => {
+    if (ble.connectionState === 'connected') {
+      void handleTriggerMeasure();
+    } else if (ble.canReconnect) {
+      void handleReconnect();
+    } else {
+      void handleConnect(false);
+    }
+  };
+
+  const handleLockedBlocked = useCallback(
+    (actionText: string) => {
+      showToast(`该标注已锁定，无法${actionText}（请先点顶部解锁）`, 2400);
+    },
+    [showToast]
+  );
+
+  const handleToggleLock = useCallback(
+    (id: string) => {
+      if (latestRef.current.readOnly) return;
+      const cur = latestRef.current.annotations;
+      const target = cur.find((a) => a.id === id);
+      if (!target) return;
+      const nextLocked = !target.locked;
+      const next = cur.map((a) =>
+        a.id === id ? { ...a, locked: nextLocked, updatedAt: Date.now() } : a
+      );
+      applyAnnotations(next, false);
+      showToast(nextLocked ? '已锁定（防误删/误拖/误测）' : '已解锁，可正常编辑');
+    },
+    [applyAnnotations, showToast]
+  );
+
+  const handleApplyLastReading = () => {
+    const last = ble.lastMeasurement;
+    if (!last || view !== 'canvas') return;
+    const target = annotations.find((a) => a.id === selectedId);
+    if (!target || target.type !== 'line') {
+      showToast('请先点选一条尺寸标注线');
+      return;
+    }
+    if (target.locked) {
+      handleLockedBlocked('覆盖数值');
+      return;
+    }
+    applyMeasurementToLine(target.id, last.mm, last.protocol === 'SIM' ? 'sim' : 'ble');
+  };
+
+  // 项目管理动作
+  const handleCreateProject = async (name: string, note: string) => {
+    if (readOnly) return;
+    const project = await createProject(name, note);
+    await refreshProjects();
+    setActiveProject(project);
+    await refreshPhotos(project.id);
+    setView('detail');
+    showToast(`已创建项目：${project.name}`);
+  };
+
+  const handleOpenProject = async (project: ProjectWithStats) => {
+    setActiveProject(project);
+    await refreshPhotos(project.id);
+    setView('detail');
+  };
+
+  const handleOpenMatchedPhoto = async (project: ProjectWithStats, photoId: string) => {
+    setActiveProject(project);
+    const list = await listPhotos(project.id);
+    setPhotos(list);
+    const target = list.find((p) => p.id === photoId);
+    if (target) {
+      await openPhotoInCanvas(target);
+    } else {
+      setView('detail');
+    }
+  };
+
+  const handleRenameProject = async (projectId: string, name: string, note: string) => {
+    if (readOnly) return;
+    await renameProject(projectId, name, note);
+    await refreshProjects();
+    if (activeProject?.id === projectId) {
+      setActiveProject({ ...activeProject, name, note });
+    }
+    showToast('项目信息已更新');
+  };
+
+  const handleDeleteProject = async (project: ProjectWithStats) => {
+    if (readOnly) return;
+    if (
+      !window.confirm(
+        `将项目“${project.name}”移入回收站？（随时可在“数据安全 / 备份 → 回收站”中还原，不会立即删除）`
+      )
+    ) {
+      return;
+    }
+    await softDeleteProject(project.id);
+    await refreshProjects();
+    showToast('已移入回收站，可在数据安全中心找回');
+  };
+
+  // 照片管理动作
+  const openPhotoInCanvas = async (photo: PhotoItem) => {
+    const blob = await getPhotoBlob(photo.id);
+    if (!blob) {
+      showToast('找不到照片原图数据，请检查备份或重新导入');
+      return;
+    }
+    setActivePhoto(photo);
+    setActivePhotoBlob(blob);
+    setAnnotations(photo.annotations);
+    setUndoStack([]);
+    setSelectedId(null);
+    setTool('line');
+    setView('canvas');
+  };
+
+  const handleFilesSelected = async (files: FileList | null) => {
+    if (readOnly || !files || files.length === 0 || !activeProject) return;
+    const arr = Array.from(files);
+    showToast(`正在导入 ${arr.length} 张照片...`);
+    let lastAdded: PhotoItem | null = null;
+    try {
+      for (const file of arr) {
+        lastAdded = await addPhoto(activeProject.id, file, settings.maxImageDimension);
+      }
+      await refreshPhotos(activeProject.id);
+      if (lastAdded && (arr.length === 1 || view === 'canvas')) {
+        await openPhotoInCanvas(lastAdded);
+      } else {
+        showToast(`已导入 ${arr.length} 张照片`);
+      }
+    } catch (err) {
+      const error = err as Error;
+      showToast(`导入失败：${error.message}`, 3000);
+    } finally {
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
+      if (galleryInputRef.current) galleryInputRef.current.value = '';
+    }
+  };
+
+  const handleCameraCaptured = async (file: File, keepOpen: boolean) => {
+    if (readOnly || !activeProject) return;
+    const saved = await addPhoto(activeProject.id, file, settings.maxImageDimension);
+    await refreshPhotos(activeProject.id);
+    if (!keepOpen) {
+      setCameraOpen(false);
+      await openPhotoInCanvas(saved);
+    }
+  };
+
+  const handleRenamePhoto = async (photoId: string, name: string) => {
+    if (readOnly) return;
+    await renamePhoto(photoId, name);
+    if (activeProject) await refreshPhotos(activeProject.id);
+    if (activePhoto?.id === photoId) {
+      setActivePhoto({ ...activePhoto, name });
+    }
+    showToast('已更新空间名称');
+  };
+
+  const handleDeletePhoto = async (photo: PhotoItem) => {
+    if (readOnly) return;
+    if (
+      !window.confirm(`将“${photo.name}”移入回收站？（随时可在回收站中还原）`)
+    ) {
+      return;
+    }
+    await softDeletePhoto(photo.id);
+    if (activeProject) await refreshPhotos(activeProject.id);
+    showToast('照片已移入回收站，可在数据安全中心找回');
+  };
+
+  // 数据恢复/回收站变更后同步刷新视图
+  const handleDataChanged = async () => {
+    await refreshProjects();
+    if (activeProject) {
+      const list = await listPhotos(activeProject.id);
+      setPhotos(list);
+      if (activePhoto && !list.some((p) => p.id === activePhoto.id)) {
+        setView('detail');
+        setActivePhoto(null);
+        setActivePhotoBlob(null);
+        setSelectedId(null);
+      }
+    }
+  };
+
+  // 撤销与删除标注
+  const handleUndo = () => {
+    if (readOnly) return;
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      applyAnnotations(last, false);
+      setSelectedId((sid) => (last.some((a) => a.id === sid) ? sid : null));
+      return prev.slice(0, prev.length - 1);
+    });
+  };
+
+  const handleDeleteSelected = () => {
+    if (readOnly || !selectedId) return;
+    const target = annotations.find((a) => a.id === selectedId);
+    if (target?.locked) {
+      handleLockedBlocked('删除');
+      return;
+    }
+    const next = annotations.filter((a) => a.id !== selectedId);
+    applyAnnotations(next, true);
+    setSelectedId(null);
+  };
+
+  const handleManualInputToolbar = () => {
+    if (readOnly) return;
+    const target = annotations.find((a) => a.id === selectedId);
+    if (target?.locked) {
+      handleLockedBlocked('编辑');
+      return;
+    }
+    if (target && target.type === 'line') {
+      setKeypadTarget(target);
+    } else if (target && target.type === 'rect') {
+      setTextModal({
+        mode: 'edit-rect-label',
+        id: target.id,
+        initialText: target.label || '',
+      });
+    } else if (target && target.type === 'text') {
+      setTextModal({
+        mode: 'edit-text',
+        id: target.id,
+        initialText: target.text,
+      });
+    } else {
+      showToast('请先点击选择一条标注线');
+    }
+  };
+
+  // 导出 ZIP / 单张分享
+  const handleExportProjectZip = async (project: Project) => {
+    try {
+      setExportProgress({
+        current: 0,
+        total: 1,
+        stage: 'rendering',
+        label: '正在准备导出...',
+      });
+      const result = await exportProjectAsZip(
+        project,
+        setExportProgress,
+        settings.hideUnitMm
+      );
+      setExportProgress(null);
+      if (result === 'shared') showToast('已唤起系统分享面板');
+      else if (result === 'downloaded') showToast('ZIP 打包完成，已开始下载');
+    } catch (err) {
+      setExportProgress(null);
+      const error = err as Error;
+      showToast(`导出失败：${error.message}`, 3000);
+    }
+  };
+
+  const handleShareSingle = async (project: Project, photo: PhotoItem) => {
+    try {
+      showToast('正在合成高清标注图...');
+      const latestPhoto =
+        activePhoto?.id === photo.id ? { ...photo, annotations } : photo;
+      const result = await exportSinglePhoto(
+        project,
+        latestPhoto,
+        settings.hideUnitMm
+      );
+      if (result === 'shared') showToast('已唤起分享');
+      else if (result === 'downloaded') showToast('已保存标注图');
+    } catch (err) {
+      const error = err as Error;
+      showToast(`分享失败：${error.message}`, 3000);
+    }
+  };
+
+  const handleBack = () => {
+    if (view === 'canvas') {
+      setView('detail');
+      setActivePhoto(null);
+      setActivePhotoBlob(null);
+      setSelectedId(null);
+      if (activeProject) void refreshPhotos(activeProject.id);
+    } else if (view === 'detail') {
+      setView('projects');
+      setActiveProject(null);
+      void refreshProjects();
+    }
+  };
+
+  const selectedAnn = annotations.find((a) => a.id === selectedId) ?? null;
+  const activePhotoIndex = activePhoto
+    ? photos.findIndex((p) => p.id === activePhoto.id)
+    : -1;
+
+  // 阅读模式看图翻页（上一张 / 下一张）
+  const handleSwitchPhotoByOffset = useCallback(
+    (delta: -1 | 1) => {
+      if (!activePhoto || photos.length === 0) return;
+      const curIdx = photos.findIndex((p) => p.id === activePhoto.id);
+      const nextIdx = curIdx + delta;
+      if (nextIdx < 0 || nextIdx >= photos.length) return;
+      void openPhotoInCanvas(photos[nextIdx]);
+    },
+    [activePhoto, photos] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  // 阅读模式支持键盘左右键翻页
+  useEffect(() => {
+    if (!readOnly || view !== 'canvas') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        handleSwitchPhotoByOffset(-1);
+      } else if (e.key === 'ArrowRight') {
+        handleSwitchPhotoByOffset(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [readOnly, view, handleSwitchPhotoByOffset]);
+
+  return (
+    <div className="h-full w-full flex flex-col bg-[#0b0f14] text-slate-100 overflow-hidden">
+      {/* 隐藏系统相机兜底 / 相册多选选择器 */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => void handleFilesSelected(e.target.files)}
+      />
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleFilesSelected(e.target.files)}
+      />
+
+      {/* 常驻顶部蓝牙状态栏 */}
+      <TopBleBar
+        title={
+          view === 'projects'
+            ? '量房标尺'
+            : view === 'detail'
+            ? activeProject?.name || '项目详情'
+            : activePhoto?.name || '画板标注'
+        }
+        subtitle={view === 'projects' ? 'Bosch GLM 50-27 CG' : undefined}
+        showBack={view !== 'projects'}
+        onBack={handleBack}
+        ble={ble}
+        heartbeatPulse={heartbeatPulse}
+        hasSelectedLine={!readOnly && selectedAnn?.type === 'line' && !selectedAnn.locked}
+        showSimButton={settings.showSimButtonInBar}
+        readOnly={readOnly}
+        onExitReadOnly={handleExitReadOnly}
+        onConnect={(acceptAll) => void handleConnect(acceptAll)}
+        onReconnect={() => void handleReconnect()}
+        onDisconnect={() => boschBle.disconnect()}
+        onSimulate={() => handleSimulate()}
+        onApplyLastReading={handleApplyLastReading}
+        onOpenSettings={() => setSettingsOpen(true)}
+        wakeLocked={wakeLocked}
+      />
+
+      {/* 主视图 */}
+      {view === 'projects' && (
+        <ProjectListPage
+          projects={projects}
+          loading={loadingProjects}
+          readOnly={readOnly}
+          trashCount={trashCount}
+          lastBackupAt={settings.lastBackupAt}
+          onEnterReadOnly={handleEnterReadOnly}
+          onCreateProject={(n, note) => void handleCreateProject(n, note)}
+          onOpenProject={(p) => void handleOpenProject(p)}
+          onOpenMatchedPhoto={(p, photoId) => void handleOpenMatchedPhoto(p, photoId)}
+          onRenameProject={(id, n, note) => void handleRenameProject(id, n, note)}
+          onDeleteProject={(p) => void handleDeleteProject(p)}
+          onExportProject={(p) => void handleExportProjectZip(p)}
+          onOpenDataSafety={(tab) => {
+            if (!readOnly) setDataSafetyModal(tab ?? 'backup');
+          }}
+        />
+      )}
+
+      {view === 'detail' && activeProject && (
+        <ProjectDetailPage
+          project={activeProject}
+          photos={photos}
+          readOnly={readOnly}
+          onCapturePhoto={() => {
+            if (!readOnly) setCameraOpen(true);
+          }}
+          onImportPhotos={() => {
+            if (!readOnly) galleryInputRef.current?.click();
+          }}
+          onOpenPhoto={(photo) => void openPhotoInCanvas(photo)}
+          onRenamePhoto={(id, name) => void handleRenamePhoto(id, name)}
+          onDeletePhoto={(photo) => void handleDeletePhoto(photo)}
+          onExportZip={() => void handleExportProjectZip(activeProject)}
+          onShareSingle={(photo) => void handleShareSingle(activeProject, photo)}
+        />
+      )}
+
+      {view === 'canvas' && activePhoto && activeProject && (
+        <div className="flex-1 min-h-0 flex flex-col">
+          {/* 画板信息轻条 */}
+          <div className="px-3 py-1.5 bg-[#0f151e] border-b border-canvas-border/70 flex items-center justify-between gap-2 text-xs shrink-0">
+            <div className="min-w-0 truncate">
+              <span className="text-slate-400">{activeProject.name} / </span>
+              <span className="font-bold text-white">{activePhoto.name}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleShareSingle(activeProject, activePhoto)}
+              className="h-7 px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1 shrink-0 active:scale-95"
+            >
+              <Share2 className="w-3 h-3" />
+              导出此图
+            </button>
+          </div>
+
+          <MeasureCanvas
+            imageBlob={activePhotoBlob}
+            imageWidth={activePhoto.width}
+            imageHeight={activePhoto.height}
+            annotations={annotations}
+            selectedId={selectedId}
+            tool={tool}
+            defaultColor={settings.defaultColor}
+            snapAngleDeg={settings.snapAngleDeg}
+            showMagnifier={settings.showMagnifier}
+            hideUnitMm={settings.hideUnitMm}
+            readOnly={readOnly}
+            bleConnected={ble.connectionState === 'connected'}
+            bleCanReconnect={ble.canReconnect}
+            bleBusy={
+              ble.connectionState === 'connecting' ||
+              ble.connectionState === 'reconnecting'
+            }
+            onLaserMeasureAction={handleLaserMeasureAction}
+            onSelect={setSelectedId}
+            onToolChange={setTool}
+            onAnnotationsChange={applyAnnotations}
+            onEditLineValue={(line) => setKeypadTarget(line)}
+            onEditRectLabel={(rect: RectAnnotation) =>
+              setTextModal({
+                mode: 'edit-rect-label',
+                id: rect.id,
+                initialText: rect.label || '',
+              })
+            }
+            onRequestNewText={(pos) =>
+              setTextModal({ mode: 'new-text', pos, initialText: '' })
+            }
+            onEditText={(id) => {
+              const target = annotations.find((a) => a.id === id);
+              if (target && target.type === 'text') {
+                setTextModal({ mode: 'edit-text', id, initialText: target.text });
+              }
+            }}
+            onToggleLock={handleToggleLock}
+            onLockedBlocked={handleLockedBlocked}
+            onDeleteSelected={handleDeleteSelected}
+          />
+
+          {readOnly ? (
+            <nav className="safe-bottom shrink-0 z-30 bg-[#0d1219]/95 backdrop-blur border-t border-sky-500/35 px-3 py-2">
+              <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={activePhotoIndex <= 0}
+                  onClick={() => handleSwitchPhotoByOffset(-1)}
+                  className="h-12 px-3.5 rounded-xl bg-canvas-elevated border border-canvas-border text-slate-100 text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-35 active:scale-95"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  上一张
+                </button>
+
+                <div className="min-w-0 flex-1 text-center px-1">
+                  <div className="text-xs font-extrabold text-white truncate">
+                    {activePhoto.name}
+                  </div>
+                  <div className="text-[11px] font-mono text-sky-300/90 mt-0.5">
+                    {activePhotoIndex >= 0 ? activePhotoIndex + 1 : 1} / {Math.max(1, photos.length)}
+                    <span className="text-slate-400 ml-2">
+                      {annotations.length} 处标注
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={activePhotoIndex < 0 || activePhotoIndex >= photos.length - 1}
+                  onClick={() => handleSwitchPhotoByOffset(1)}
+                  className="h-12 px-3.5 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-200 text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-35 active:scale-95"
+                >
+                  下一张
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </nav>
+          ) : (
+            <BottomToolbar
+              tool={tool}
+              onToolChange={setTool}
+              onAddPhoto={() => cameraInputRef.current?.click()}
+              onManualInput={handleManualInputToolbar}
+              onUndo={handleUndo}
+              onDelete={handleDeleteSelected}
+              canUndo={undoStack.length > 0}
+              canDelete={Boolean(selectedId)}
+              canManualInput={Boolean(selectedAnn)}
+              isSelectedLocked={Boolean(selectedAnn?.locked)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 编辑类弹窗（阅读模式绝不挂载，彻底防止误修改） */}
+      {!readOnly && (
+        <>
+          <CameraCaptureModal
+            open={cameraOpen}
+            onCaptureFile={handleCameraCaptured}
+            onFallbackSystemCamera={() => cameraInputRef.current?.click()}
+            onClose={() => setCameraOpen(false)}
+          />
+
+          <DataSafetyModal
+            open={Boolean(dataSafetyModal)}
+            initialTab={dataSafetyModal ?? 'backup'}
+            lastBackupAt={settings.lastBackupAt}
+            onBackupComplete={(backupAt) => handleUpdateSettings({ lastBackupAt: backupAt })}
+            onDataChanged={() => void handleDataChanged()}
+            onBusyChange={setDataBusy}
+            onShowToast={showToast}
+            onClose={() => setDataSafetyModal(null)}
+          />
+
+          <KeypadModal
+            open={Boolean(keypadTarget)}
+            initialValueMm={keypadTarget?.valueMm ?? null}
+            initialLabel={keypadTarget?.label || ''}
+            stepMm={settings.keypadStepMm}
+            onStepChange={(step) => handleUpdateSettings({ keypadStepMm: step })}
+            onConfirm={(valueMm, label) => {
+              if (keypadTarget) {
+                const next = annotations.map((a) =>
+                  a.id === keypadTarget.id && a.type === 'line'
+                    ? {
+                        ...a,
+                        valueMm,
+                        label: label || undefined,
+                        source: 'manual' as const,
+                        updatedAt: Date.now(),
+                      }
+                    : a
+                );
+                applyAnnotations(next, true);
+              }
+              setKeypadTarget(null);
+            }}
+            onClose={() => setKeypadTarget(null)}
+          />
+
+          <TextNoteModal
+            open={Boolean(textModal)}
+            title={
+              textModal?.mode === 'edit-rect-label'
+                ? '矩形框标签备注'
+                : textModal?.mode === 'edit-text'
+                ? '编辑文字备注'
+                : '添加文字备注'
+            }
+            initialText={textModal?.initialText || ''}
+            placeholder="如：强电箱 / 下水管 / 梁高300"
+            onConfirm={(text) => {
+              if (!textModal) return;
+              if (textModal.mode === 'new-text' && textModal.pos) {
+                if (text) {
+                  const newNote: Annotation = {
+                    id: createId(),
+                    type: 'text',
+                    pos: textModal.pos,
+                    text,
+                    color: settings.defaultColor,
+                    updatedAt: Date.now(),
+                  };
+                  applyAnnotations([...annotations, newNote], true);
+                  setSelectedId(newNote.id);
+                }
+              } else if (textModal.mode === 'edit-text' && textModal.id) {
+                if (text) {
+                  applyAnnotations(
+                    annotations.map((a) =>
+                      a.id === textModal.id && a.type === 'text'
+                        ? { ...a, text, updatedAt: Date.now() }
+                        : a
+                    ),
+                    true
+                  );
+                }
+              } else if (textModal.mode === 'edit-rect-label' && textModal.id) {
+                applyAnnotations(
+                  annotations.map((a) =>
+                    a.id === textModal.id && a.type === 'rect'
+                      ? { ...a, label: text || undefined, updatedAt: Date.now() }
+                      : a
+                  ),
+                  true
+                );
+              }
+              setTextModal(null);
+            }}
+            onClose={() => setTextModal(null)}
+          />
+
+          <SettingsModal
+            open={settingsOpen}
+            settings={settings}
+            ble={ble}
+            trashCount={trashCount}
+            onUpdateSettings={handleUpdateSettings}
+            onConnect={(acceptAll) => void handleConnect(acceptAll)}
+            onReconnect={() => void handleReconnect()}
+            onDisconnect={() => boschBle.disconnect()}
+            onSimulate={handleSimulate}
+            onClearBleLogs={() => boschBle.clearLogs()}
+            onOpenDataSafety={() => setDataSafetyModal('backup')}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </>
+      )}
+
+      {/* 打包导出进度弹窗 */}
+      {exportProgress && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="w-full max-w-xs rounded-2xl bg-[#111720] border border-canvas-border p-5 text-center space-y-3 shadow-2xl">
+            <Loader2 className="w-8 h-8 text-emerald-400 animate-spin mx-auto" />
+            <div className="text-sm font-bold text-white">正在打包量房图</div>
+            <div className="text-xs text-slate-300">{exportProgress.label}</div>
+            <div className="w-full h-2 rounded-full bg-canvas-bg overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-200"
+                style={{
+                  width: `${Math.round(
+                    (exportProgress.current / Math.max(1, exportProgress.total)) * 100
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 全局 Toast 轻提示 */}
+      {toast && (
+        <div className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-16 z-50 max-w-[90vw] px-4 py-2 rounded-full bg-[#1a2432]/95 border border-emerald-500/60 text-xs font-bold text-white shadow-2xl text-center">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
