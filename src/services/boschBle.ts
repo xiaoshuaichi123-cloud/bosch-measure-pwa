@@ -17,10 +17,8 @@ const REMEMBERED_DEVICE_KEY = 'bosch-last-ble-device-v1';
 const LASER_ARMED_TIMEOUT_MS = 45000;
 const SIM_PRESETS_MM = [685, 920, 1250, 1580, 1872, 2140, 2410, 2840, 3260, 3895];
 const MAX_LOGS = 24;
-const WATCHDOG_INTERVAL_MS = 6000;
-const WATCHDOG_PROBE_MS = 12000;
-const WATCHDOG_DROP_MS = 20000;
-const BACKOFF_STEPS_MS = [2000, 3000, 5000, 8000];
+const AUTO_RECONNECT_MAX_ATTEMPTS = 5;
+const AUTO_RECONNECT_DELAY_MS = 3500;
 
 export interface RememberedBleDevice {
   id: string;
@@ -109,7 +107,6 @@ export class BoschBleService {
   private boundDisconnect = this.handleDisconnect.bind(this);
   private boundNotification = this.handleNotification.bind(this);
   private disconnectBoundDevice: BluetoothDevice | null = null;
-  private advAbortController: AbortController | null = null;
 
   private connectionState: BleConnectionState = 'disconnected';
   private deviceName = '';
@@ -120,10 +117,7 @@ export class BoschBleService {
   private laserTimeoutTimer: number | null = null;
   private measureResetTimer: number | null = null;
   private lastHeartbeatAt: number | null = null;
-  private lastActivityAt = 0;
-  private lastProbeSentAt = 0;
   private lastSyncTriggerSentAt = 0;
-  private watchdogTimer: number | null = null;
   private lastMeasurement: BleMeasurementEvent | null = null;
 
   // 运行时可配置参数
@@ -137,7 +131,7 @@ export class BoschBleService {
   private lastC055Time = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
-  private autoConnectInFlight = false;
+  private connectInFlight = false;
   private logs: BleLogEntry[] = [];
 
   private stateListeners = new Set<Listener>();
@@ -154,7 +148,7 @@ export class BoschBleService {
       connectionState: this.connectionState,
       deviceName: this.deviceName,
       rememberedDevice: this.rememberedDevice,
-      canReconnect: Boolean(this.device || this.rememberedDevice),
+      canReconnect: Boolean(this.device),
       wasUnexpectedDisconnect: this.wasUnexpectedDisconnect,
       laserArmed: this.laserArmed,
       lastHeartbeatAt: this.lastHeartbeatAt,
@@ -218,7 +212,6 @@ export class BoschBleService {
       // 忽略异常
     }
     this.rememberedDevice = null;
-    this.stopAdvertisementWatch();
     this.cancelAutoReconnect();
     this.pushLog('SYS', '已清除记忆设备，下次需重新手动扫描连接');
     this.emitState();
@@ -287,105 +280,64 @@ export class BoschBleService {
     }
   }
 
-  private stopAdvertisementWatch(): void {
-    if (this.advAbortController) {
-      try {
-        this.advAbortController.abort();
-      } catch {
-        // 忽略
-      }
-      this.advAbortController = null;
+  /**
+   * 温和、单次的自动重连尝试：
+   * - startup：刚打开软件时，仅当浏览器支持 getDevices() 持久授权时尝试静默直连 1 次；
+   * - resume：切回前台时，仅在之前确实连着且意外断连（wasUnexpectedDisconnect）时尝试恢复 1 次；
+   * - 若已处于健康连接态，绝不做任何干预。
+   */
+  async tryAutoConnect(reason: 'startup' | 'resume' = 'startup'): Promise<boolean> {
+    if (
+      this.connectionState === 'connected' &&
+      this.device?.gatt?.connected &&
+      this.characteristic
+    ) {
+      return true;
     }
-  }
 
-  private stopWatchdog(): void {
-    if (this.watchdogTimer !== null) {
-      window.clearInterval(this.watchdogTimer);
-      this.watchdogTimer = null;
-    }
-  }
-
-  private startWatchdog(): void {
-    this.stopWatchdog();
-    this.lastActivityAt = Date.now();
-    this.lastProbeSentAt = 0;
-
-    this.watchdogTimer = window.setInterval(() => {
-      if (this.connectionState !== 'connected' || !this.characteristic) {
-        this.stopWatchdog();
-        return;
-      }
-      const now = Date.now();
-      const idleMs = now - this.lastActivityAt;
-
-      if (idleMs >= WATCHDOG_DROP_MS) {
-        this.pushLog('ERR', `链路静默超过 ${Math.round(idleMs / 1000)}s，主动重连恢复`);
-        this.stopWatchdog();
-        if (this.device?.gatt?.connected) {
-          this.device.gatt.disconnect();
-        } else {
-          this.handleDisconnect();
-        }
-        return;
-      }
-
-      if (idleMs >= WATCHDOG_PROBE_MS && now - this.lastProbeSentAt >= WATCHDOG_PROBE_MS) {
-        this.lastProbeSentAt = now;
-        void this.writeHex(this.autoSyncHex, '保活探测').catch(() => {
-          this.pushLog('ERR', '保活探测写入失败，准备自动重连');
-          if (this.device?.gatt?.connected) {
-            this.device.gatt.disconnect();
-          }
-        });
-      }
-    }, WATCHDOG_INTERVAL_MS);
-  }
-
-  /** 启动时或切回前台时自动搜索并连接已授权设备（无需弹窗询问） */
-  async tryAutoConnect(): Promise<boolean> {
     if (
       !this.isSupported() ||
       this.manualDisconnect ||
-      this.autoConnectInFlight ||
-      this.connectionState === 'connected' ||
-      this.connectionState === 'connecting'
+      this.connectInFlight ||
+      this.connectionState === 'connecting' ||
+      this.connectionState === 'reconnecting'
     ) {
-      return this.connectionState === 'connected';
+      return false;
     }
 
-    // 1. 若内存中已有设备对象，直接重连
-    if (this.device) {
-      this.autoConnectInFlight = true;
+    if (reason === 'resume') {
+      if (!this.device || !this.wasUnexpectedDisconnect) {
+        return false;
+      }
+      this.connectionState = 'reconnecting';
+      this.emitState();
       try {
-        this.connectionState = 'reconnecting';
-        this.emitState();
+        this.pushLog('SYS', `切回前台，尝试恢复 ${this.deviceName || 'Bosch GLM'}...`);
         await this.attachAndConnectDevice(this.device);
         return true;
       } catch {
         this.connectionState = 'disconnected';
+        this.wasUnexpectedDisconnect = true;
         this.emitState();
-        this.startAdvertisementWatch(this.device);
-        this.scheduleAutoReconnect();
         return false;
-      } finally {
-        this.autoConnectInFlight = false;
       }
     }
 
-    // 2. 使用 Web Bluetooth 持久授权 API 获取之前已连接过的设备
+    // startup：若内存中已有设备直接跳过，否则通过持久授权 API 静默查找 1 次
+    if (this.device) {
+      return false;
+    }
     const getDevices = navigator.bluetooth?.getDevices;
     if (typeof getDevices !== 'function') {
       return false;
     }
 
-    this.autoConnectInFlight = true;
     try {
       const devices = await getDevices.call(navigator.bluetooth);
       if (!devices || devices.length === 0) {
         return false;
       }
 
-      // 优先匹配记住的设备 ID，其次选带 Bosch/GLM 名称的，最后选第一个
       const remembered = this.rememberedDevice ?? getRememberedDevice();
       const target =
         (remembered && devices.find((d) => d.id === remembered.id)) ||
@@ -397,7 +349,7 @@ export class BoschBleService {
       this.device = target;
       this.deviceName = target.name || remembered?.name || 'Bosch GLM';
       this.connectionState = 'reconnecting';
-      this.pushLog('SYS', `自动发现已授权设备：${this.deviceName}，尝试免询问连接...`);
+      this.pushLog('SYS', `发现已授权设备：${this.deviceName}，静默尝试直连...`);
       this.emitState();
 
       try {
@@ -405,46 +357,15 @@ export class BoschBleService {
         return true;
       } catch {
         this.connectionState = 'disconnected';
-        this.pushLog('SYS', `设备暂未响应，已开启后台监听（开机后将自动连接）`);
+        this.pushLog('SYS', '设备暂未唤醒，可手动点击“连蓝牙”或“重连”');
         this.emitState();
-        this.startAdvertisementWatch(target);
-        this.scheduleAutoReconnect();
         return false;
       }
     } catch (err) {
       const error = err as Error;
       this.pushLog('SYS', `自动连接跳过：${error.message}`);
       return false;
-    } finally {
-      this.autoConnectInFlight = false;
     }
-  }
-
-  private startAdvertisementWatch(device: BluetoothDevice): void {
-    if (this.manualDisconnect || typeof device.watchAdvertisements !== 'function') {
-      return;
-    }
-    this.stopAdvertisementWatch();
-    const controller = new AbortController();
-    this.advAbortController = controller;
-
-    const onAdv = () => {
-      if (this.manualDisconnect || this.connectionState === 'connected') {
-        this.stopAdvertisementWatch();
-        return;
-      }
-      this.stopAdvertisementWatch();
-      this.pushLog('SYS', `检测到 ${device.name || 'Bosch GLM'} 广播上线，自动连接...`);
-      void this.reconnect().catch(() => {
-        // 若仍失败，交由退避重连继续
-      });
-    };
-
-    device.addEventListener('advertisementreceived', onAdv, { once: true });
-    void device.watchAdvertisements({ signal: controller.signal }).catch(() => {
-      // 部分设备不支持广播监听，静默退回定时退避重连
-      this.stopAdvertisementWatch();
-    });
   }
 
   async connect(acceptAll = false, autoSyncHex?: string): Promise<void> {
@@ -459,7 +380,6 @@ export class BoschBleService {
     }
 
     this.cancelAutoReconnect();
-    this.stopAdvertisementWatch();
     this.manualDisconnect = false;
     this.wasUnexpectedDisconnect = false;
     this.connectionState = 'connecting';
@@ -493,73 +413,77 @@ export class BoschBleService {
   }
 
   private async attachAndConnectDevice(device: BluetoothDevice): Promise<void> {
-    if (this.disconnectBoundDevice && this.disconnectBoundDevice !== device) {
-      try {
-        this.disconnectBoundDevice.removeEventListener(
-          'gattserverdisconnected',
-          this.boundDisconnect
-        );
-      } catch {
-        // 忽略旧设备清理错误
+    if (this.connectInFlight) {
+      return;
+    }
+    this.connectInFlight = true;
+    try {
+      if (this.disconnectBoundDevice && this.disconnectBoundDevice !== device) {
+        try {
+          this.disconnectBoundDevice.removeEventListener(
+            'gattserverdisconnected',
+            this.boundDisconnect
+          );
+        } catch {
+          // 忽略旧设备清理错误
+        }
+        this.disconnectBoundDevice = null;
       }
-      this.disconnectBoundDevice = null;
+
+      this.device = device;
+      this.deviceName = device.name || this.rememberedDevice?.name || 'Bosch GLM';
+
+      if (this.disconnectBoundDevice !== device) {
+        device.addEventListener('gattserverdisconnected', this.boundDisconnect);
+        this.disconnectBoundDevice = device;
+      }
+
+      if (!device.gatt) {
+        throw new Error('所选设备不支持 GATT');
+      }
+
+      const server = await device.gatt.connect();
+      const service = await server.getPrimaryService(BOSCH_SERVICE_UUID);
+      const char = await service.getCharacteristic(BOSCH_CHAR_UUID);
+
+      try {
+        char.removeEventListener('characteristicvaluechanged', this.boundNotification);
+      } catch {
+        // 忽略
+      }
+
+      this.characteristic = char;
+      await char.startNotifications();
+      char.addEventListener('characteristicvaluechanged', this.boundNotification);
+
+      // 记住已成功连接的设备
+      saveRememberedDevice(device);
+      this.rememberedDevice = getRememberedDevice();
+
+      this.cancelAutoReconnect();
+      this.connectionState = 'connected';
+      this.reconnectAttempt = 0;
+      this.wasUnexpectedDisconnect = false;
+      this.pushLog('SYS', `已连接 ${this.deviceName} 并开启 Notify/Indicate`);
+
+      // 激活自动同步推送（解锁实体测量键与 C0 56 远程按键帧）
+      try {
+        await this.writeHex(this.autoSyncHex, '自动同步握手 (Auto-Sync)');
+      } catch (err) {
+        const error = err as Error;
+        this.pushLog('ERR', `Auto-Sync 握手发送失败: ${error.message}`);
+      }
+      this.emitState();
+    } finally {
+      this.connectInFlight = false;
     }
-
-    this.device = device;
-    this.deviceName = device.name || this.rememberedDevice?.name || 'Bosch GLM';
-
-    if (this.disconnectBoundDevice !== device) {
-      device.addEventListener('gattserverdisconnected', this.boundDisconnect);
-      this.disconnectBoundDevice = device;
-    }
-
-    if (!device.gatt) {
-      throw new Error('所选设备不支持 GATT');
-    }
-
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(BOSCH_SERVICE_UUID);
-    const char = await service.getCharacteristic(BOSCH_CHAR_UUID);
-
-    try {
-      char.removeEventListener('characteristicvaluechanged', this.boundNotification);
-    } catch {
-      // 忽略
-    }
-
-    this.characteristic = char;
-    await char.startNotifications();
-    char.addEventListener('characteristicvaluechanged', this.boundNotification);
-
-    // 记住已成功连接的设备，下次打开免弹窗自动连接
-    saveRememberedDevice(device);
-    this.rememberedDevice = getRememberedDevice();
-
-    this.stopAdvertisementWatch();
-    this.cancelAutoReconnect();
-    this.connectionState = 'connected';
-    this.reconnectAttempt = 0;
-    this.wasUnexpectedDisconnect = false;
-    this.lastActivityAt = Date.now();
-    this.pushLog('SYS', `已连接 ${this.deviceName} 并开启 Notify/Indicate`);
-
-    // 激活自动同步推送（解锁实体测量键与 C0 56 远程按键帧）
-    try {
-      await this.writeHex(this.autoSyncHex, '自动同步握手 (Auto-Sync)');
-    } catch (err) {
-      const error = err as Error;
-      this.pushLog('ERR', `Auto-Sync 握手发送失败: ${error.message}`);
-    }
-    this.startWatchdog();
-    this.emitState();
   }
 
   async reconnect(): Promise<void> {
     if (!this.device) {
-      const ok = await this.tryAutoConnect();
-      if (!ok) {
-        throw new Error('未找到可免询问重连的设备，请点击扫描连接一次');
-      }
+      throw new Error('尚未连接过设备，请先扫描连接');
+    }
+    if (this.connectInFlight) {
       return;
     }
     this.cancelAutoReconnect();
@@ -576,16 +500,12 @@ export class BoschBleService {
       this.wasUnexpectedDisconnect = true;
       this.pushLog('ERR', `重连失败: ${error.message}`);
       this.emitState();
-      this.startAdvertisementWatch(this.device);
-      this.scheduleAutoReconnect();
       throw err;
     }
   }
 
   disconnect(): void {
     this.cancelAutoReconnect();
-    this.stopAdvertisementWatch();
-    this.stopWatchdog();
     this.manualDisconnect = true;
     this.wasUnexpectedDisconnect = false;
     this.reconnectAttempt = 0;
@@ -616,7 +536,6 @@ export class BoschBleService {
 
   private handleDisconnect(): void {
     this.cleanupChar();
-    this.stopWatchdog();
     this.clearLaserArmed(false);
     this.connectionState = 'disconnected';
 
@@ -627,24 +546,29 @@ export class BoschBleService {
     }
 
     this.wasUnexpectedDisconnect = true;
-    this.pushLog('SYS', '设备已休眠或意外断开，正在自动尝试重连...');
+    this.pushLog('SYS', '设备已休眠或意外断开，可点顶部“一键重连”');
     this.emitState();
-    if (this.device) {
-      this.startAdvertisementWatch(this.device);
-    }
     this.scheduleAutoReconnect();
   }
 
   private scheduleAutoReconnect(): void {
-    if (!this.device || this.manualDisconnect) {
+    if (
+      !this.device ||
+      this.manualDisconnect ||
+      this.connectInFlight ||
+      this.reconnectAttempt >= AUTO_RECONNECT_MAX_ATTEMPTS
+    ) {
       return;
     }
     this.cancelAutoReconnect();
-    const delay =
-      BACKOFF_STEPS_MS[Math.min(this.reconnectAttempt, BACKOFF_STEPS_MS.length - 1)];
 
     this.reconnectTimer = window.setTimeout(async () => {
-      if (this.manualDisconnect || !this.device || this.connectionState === 'connected') {
+      if (
+        this.manualDisconnect ||
+        this.connectInFlight ||
+        !this.device ||
+        this.connectionState === 'connected'
+      ) {
         return;
       }
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
@@ -661,7 +585,7 @@ export class BoschBleService {
         this.emitState();
         this.scheduleAutoReconnect();
       }
-    }, delay);
+    }, AUTO_RECONNECT_DELAY_MS);
   }
 
   async writeHex(hexStr: string, label = '指令'): Promise<void> {
@@ -767,9 +691,8 @@ export class BoschBleService {
     const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     const hex = bytesToHex(bytes);
     const now = Date.now();
-    this.lastActivityAt = now;
 
-    // 1. 静默过滤心跳帧（如 C0 11 00 3A），仅用于刷新在线呼吸灯与看门狗
+    // 1. 静默过滤心跳帧（如 C0 11 00 3A），仅用于刷新在线呼吸灯
     if (bytes.length === 4 && bytes[0] === 0xc0 && bytes[1] === 0x11) {
       this.lastHeartbeatAt = now;
       this.heartbeatListeners.forEach((cb) => cb(now));

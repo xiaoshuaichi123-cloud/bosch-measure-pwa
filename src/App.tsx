@@ -408,8 +408,8 @@ export function App() {
         clearEmergencyDraft(draft.photoId);
       }
       await refreshProjects();
-      // 打开软件后自动搜索并尝试免询问重连记住的蓝牙设备
-      void boschBle.tryAutoConnect();
+      // 打开软件后仅做 1 次温和的免询问直连尝试（绝不开启后台轮询/看门狗干扰连接）
+      void boschBle.tryAutoConnect('startup');
     })();
 
     return () => {
@@ -436,7 +436,7 @@ export function App() {
       if (document.visibilityState === 'hidden') {
         flushDraft();
       } else if (document.visibilityState === 'visible') {
-        void boschBle.tryAutoConnect();
+        void boschBle.tryAutoConnect('resume');
       }
     };
     window.addEventListener('pagehide', flushDraft);
