@@ -427,6 +427,12 @@ export function SettingsModal({
               (v) => onUpdateSettings({ hideUnitMm: v })
             )}
             {toggleRow(
+              '导出 ZIP 附带电脑端数据包（推荐）',
+              '自动在压缩包内附带 project.json 矢量数据、raw/ 无标原图与 measurements.csv 明细表，供电脑端看图软件直接打开',
+              settings.includeDesktopPackageInZip,
+              (v) => onUpdateSettings({ includeDesktopPackageInZip: v })
+            )}
+            {toggleRow(
               '顶栏显示模拟测试按钮',
               '默认关闭避免误点；仅在没有真机调试画板时建议开启',
               settings.showSimButtonInBar,

@@ -109,6 +109,8 @@ export function loadSettings(): AppSettings {
       customStepPresets: Array.isArray(parsed.customStepPresets)
         ? parsed.customStepPresets
         : [...DEFAULT_SETTINGS.customStepPresets],
+      includeDesktopPackageInZip:
+        parsed.includeDesktopPackageInZip === false ? false : true,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

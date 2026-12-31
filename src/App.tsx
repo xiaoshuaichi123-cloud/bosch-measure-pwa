@@ -759,11 +759,11 @@ export function App() {
         stage: 'rendering',
         label: '正在准备导出...',
       });
-      const result = await exportProjectAsZip(
-        project,
-        setExportProgress,
-        settings.hideUnitMm
-      );
+      const result = await exportProjectAsZip(project, setExportProgress, {
+        hideUnitMm: settings.hideUnitMm,
+        includeDesktopPackage: settings.includeDesktopPackageInZip,
+        calibrationOffsetMm: settings.calibrationOffsetMm,
+      });
       setExportProgress(null);
       if (result === 'shared') showToast('已唤起系统分享面板');
       else if (result === 'downloaded') showToast('ZIP 打包完成，已开始下载');

@@ -137,6 +137,8 @@ export interface AppSettings {
   customLineLabelPresets: string[];
   /** 自定义减尺步长候选值 */
   customStepPresets: number[];
+  /** 是否在导出项目 ZIP 时附带电脑端看图数据包（project.json、raw/原图、measurements.csv） */
+  includeDesktopPackageInZip: boolean;
   /** 上次全量备份时间戳 */
   lastBackupAt?: number;
 }
@@ -205,7 +207,49 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customSpacePresets: [...SPACE_PRESETS],
   customLineLabelPresets: [...LINE_LABEL_PRESETS],
   customStepPresets: [...DEFAULT_STEP_PRESETS],
+  includeDesktopPackageInZip: true,
 };
+
+export interface DesktopPhotoEntry {
+  index: number;
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  createdAt: number;
+  updatedAt: number;
+  annotatedImage: string;
+  rawImage: string;
+  annotations: Annotation[];
+}
+
+export interface DesktopProjectManifest {
+  schema: 'bosch-measure-project';
+  schemaVersion: 1;
+  exportedAt: number;
+  exportedAtIso: string;
+  unit: 'mm';
+  displayOptions: {
+    hideUnitMm: boolean;
+    calibrationOffsetMm: number;
+  };
+  project: {
+    id: string;
+    name: string;
+    note?: string;
+    createdAt: number;
+    updatedAt: number;
+  };
+  summary: {
+    photoCount: number;
+    totalAnnotations: number;
+    lineCount: number;
+    measuredLineCount: number;
+    rectCount: number;
+    textCount: number;
+  };
+  photos: DesktopPhotoEntry[];
+}
 
 export interface BleMeasurementEvent {
   mm: number;
