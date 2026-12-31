@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Loader2, Share2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { BottomToolbar } from './components/BottomToolbar';
 import { CameraCaptureModal } from './components/CameraCaptureModal';
 import { DataSafetyModal } from './components/DataSafetyModal';
@@ -382,6 +382,25 @@ export function App() {
       return next;
     });
   };
+
+  // 快速新增自定义候选词
+  const handleQuickAddPreset = useCallback(
+    (
+      key: 'customTextPresets' | 'customSpacePresets' | 'customLineLabelPresets',
+      word: string
+    ) => {
+      const w = word.trim();
+      if (!w) return;
+      setSettings((prev) => {
+        if (prev[key].includes(w)) return prev;
+        const next = { ...prev, [key]: [...prev[key], w] };
+        saveSettings(next);
+        return next;
+      });
+      showToast(`已将“${w}”存为常用词`);
+    },
+    [showToast]
+  );
 
   // 蓝牙动作
   const handleConnect = async (acceptAll: boolean) => {
@@ -783,7 +802,7 @@ export function App() {
         onChange={(e) => void handleFilesSelected(e.target.files)}
       />
 
-      {/* 常驻顶部蓝牙状态栏 */}
+      {/* 常驻顶部蓝牙状态栏（画板页内联照片名与导出按钮，最大化工作画面） */}
       <TopBleBar
         title={
           view === 'projects'
@@ -793,6 +812,12 @@ export function App() {
             : activePhoto?.name || '画板标注'
         }
         subtitle={view === 'projects' ? 'Bosch GLM 50-27 CG' : undefined}
+        photoTitle={view === 'canvas' && activePhoto ? activePhoto.name : undefined}
+        onSharePhoto={
+          view === 'canvas' && activePhoto && activeProject
+            ? () => void handleShareSingle(activeProject, activePhoto)
+            : undefined
+        }
         showBack={view !== 'projects'}
         onBack={handleBack}
         ble={ble}
@@ -836,6 +861,10 @@ export function App() {
           project={activeProject}
           photos={photos}
           readOnly={readOnly}
+          spacePresets={settings.customSpacePresets}
+          onQuickAddSpacePreset={(w) =>
+            handleQuickAddPreset('customSpacePresets', w)
+          }
           onCapturePhoto={() => {
             if (!readOnly) setCameraOpen(true);
           }}
@@ -852,22 +881,6 @@ export function App() {
 
       {view === 'canvas' && activePhoto && activeProject && (
         <div className="flex-1 min-h-0 flex flex-col">
-          {/* 画板信息轻条 */}
-          <div className="px-3 py-1.5 bg-[#0f151e] border-b border-canvas-border/70 flex items-center justify-between gap-2 text-xs shrink-0">
-            <div className="min-w-0 truncate">
-              <span className="text-slate-400">{activeProject.name} / </span>
-              <span className="font-bold text-white">{activePhoto.name}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleShareSingle(activeProject, activePhoto)}
-              className="h-7 px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1 shrink-0 active:scale-95"
-            >
-              <Share2 className="w-3 h-3" />
-              导出此图
-            </button>
-          </div>
-
           <MeasureCanvas
             imageBlob={activePhotoBlob}
             imageWidth={activePhoto.width}
@@ -888,6 +901,8 @@ export function App() {
             }
             laserArmed={ble.laserArmed}
             twoStepRemoteMeasure={settings.twoStepRemoteMeasure}
+            laserFabPos={settings.laserFabPos}
+            onLaserFabPosChange={(pos) => handleUpdateSettings({ laserFabPos: pos })}
             onLaserMeasureAction={handleLaserMeasureAction}
             onTurnLaserOff={handleTurnLaserOff}
             onSelect={setSelectedId}
@@ -912,7 +927,6 @@ export function App() {
             }}
             onToggleLock={handleToggleLock}
             onLockedBlocked={handleLockedBlocked}
-            onDeleteSelected={handleDeleteSelected}
           />
 
           {readOnly ? (
@@ -994,7 +1008,12 @@ export function App() {
             initialValueMm={keypadTarget?.valueMm ?? null}
             initialLabel={keypadTarget?.label || ''}
             stepMm={settings.keypadStepMm}
+            stepPresets={settings.customStepPresets}
+            labelPresets={settings.customLineLabelPresets}
             onStepChange={(step) => handleUpdateSettings({ keypadStepMm: step })}
+            onQuickAddLabelPreset={(w) =>
+              handleQuickAddPreset('customLineLabelPresets', w)
+            }
             onConfirm={(valueMm, label) => {
               if (keypadTarget) {
                 const next = annotations.map((a) =>
@@ -1026,6 +1045,10 @@ export function App() {
             }
             initialText={textModal?.initialText || ''}
             placeholder="如：强电箱 / 下水管 / 梁高300"
+            presets={settings.customTextPresets}
+            onQuickAddPreset={(w) =>
+              handleQuickAddPreset('customTextPresets', w)
+            }
             onConfirm={(text) => {
               if (!textModal) return;
               if (textModal.mode === 'new-text' && textModal.pos) {

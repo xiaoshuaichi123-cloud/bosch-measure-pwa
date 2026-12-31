@@ -1,21 +1,27 @@
 import { useEffect, useState } from 'react';
 import {
   Camera,
+  ChevronDown,
+  ChevronUp,
   Download,
   ImagePlus,
   Pencil,
+  Plus,
   Ruler,
   Share2,
   Trash2,
   X,
 } from 'lucide-react';
+import { useVisualViewport } from '../hooks/useVisualViewport';
 import { getPhotoThumbBlob } from '../services/storage';
-import { SPACE_PRESETS, type PhotoItem, type Project } from '../types/measure';
+import type { PhotoItem, Project } from '../types/measure';
 
 interface ProjectDetailPageProps {
   project: Project;
   photos: PhotoItem[];
   readOnly?: boolean;
+  spacePresets: string[];
+  onQuickAddSpacePreset?: (word: string) => void;
   onCapturePhoto: () => void;
   onImportPhotos: () => void;
   onOpenPhoto: (photo: PhotoItem) => void;
@@ -58,6 +64,8 @@ export function ProjectDetailPage({
   project,
   photos,
   readOnly = false,
+  spacePresets,
+  onQuickAddSpacePreset,
   onCapturePhoto,
   onImportPhotos,
   onOpenPhoto,
@@ -68,10 +76,13 @@ export function ProjectDetailPage({
 }: ProjectDetailPageProps) {
   const [renamingPhoto, setRenamingPhoto] = useState<PhotoItem | null>(null);
   const [nameInput, setNameInput] = useState('');
+  const [showPresets, setShowPresets] = useState(false);
+  const vp = useVisualViewport(Boolean(!readOnly && renamingPhoto));
 
   const openRename = (photo: PhotoItem) => {
     setRenamingPhoto(photo);
     setNameInput(photo.name);
+    setShowPresets(false);
   };
 
   const confirmRename = () => {
@@ -232,14 +243,15 @@ export function ProjectDetailPage({
         )}
       </div>
 
-      {/* 空间命名弹窗（阅读模式绝不渲染） */}
+      {/* 空间命名弹窗（阅读模式绝不渲染，防输入法遮挡） */}
       {!readOnly && renamingPhoto && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center p-3 sm:items-center sm:p-4 overflow-y-auto"
+          style={{ top: vp.offsetTop, height: vp.height }}
           onClick={() => setRenamingPhoto(null)}
         >
           <div
-            className="w-full sm:max-w-sm bg-[#111720] border-t sm:border border-canvas-border rounded-t-2xl sm:rounded-2xl p-4 safe-bottom shadow-2xl space-y-3"
+            className="w-full sm:max-w-sm bg-[#111720] border border-canvas-border rounded-2xl p-3.5 shadow-2xl space-y-2.5 max-h-full overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -247,50 +259,87 @@ export function ProjectDetailPage({
               <button
                 type="button"
                 onClick={() => setRenamingPhoto(null)}
-                className="w-8 h-8 rounded-lg bg-canvas-elevated flex items-center justify-center text-slate-400"
+                className="w-7 h-7 rounded-lg bg-canvas-elevated flex items-center justify-center text-slate-400"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <input
-              type="text"
-              autoFocus
-              value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') confirmRename();
-              }}
-              placeholder="如：客厅电视墙、主卧衣柜"
-              className="w-full h-11 px-3 rounded-xl bg-canvas-bg border border-emerald-500/50 text-sm text-white focus:outline-none focus:border-emerald-400"
-            />
-
-            <div className="flex flex-wrap gap-1.5">
-              {SPACE_PRESETS.map((preset) => (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmRename();
+                }}
+                placeholder="如：客厅电视墙、主卧衣柜"
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-canvas-bg border border-emerald-500/50 text-sm text-white focus:outline-none focus:border-emerald-400"
+              />
+              {spacePresets.length > 0 && (
                 <button
-                  key={preset}
                   type="button"
-                  onClick={() => setNameInput(preset)}
-                  className="px-2.5 py-1.5 rounded-lg bg-canvas-elevated border border-canvas-border text-xs text-slate-200 font-medium active:bg-emerald-500/20"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowPresets((v) => !v)}
+                  className="h-10 px-2.5 rounded-xl bg-canvas-elevated border border-canvas-border text-[11px] font-bold text-slate-300 flex items-center gap-0.5 shrink-0"
                 >
-                  {preset}
+                  常用
+                  {showPresets ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
-              ))}
+              )}
             </div>
+
+            {(showPresets ||
+              (onQuickAddSpacePreset &&
+                nameInput.trim().length > 0 &&
+                !spacePresets.includes(nameInput.trim()))) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {showPresets &&
+                  spacePresets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setNameInput(preset);
+                        setShowPresets(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-canvas-elevated border border-canvas-border text-xs text-slate-200 font-medium active:bg-emerald-500/20"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                {onQuickAddSpacePreset &&
+                  nameInput.trim().length > 0 &&
+                  !spacePresets.includes(nameInput.trim()) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => onQuickAddSpacePreset(nameInput.trim())}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/45 text-xs text-emerald-300 font-bold flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      存为常用空间
+                    </button>
+                  )}
+              </div>
+            )}
 
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setRenamingPhoto(null)}
-                className="flex-1 h-11 rounded-xl bg-canvas-elevated border border-canvas-border text-slate-300 text-xs font-bold"
+                className="flex-1 h-10 rounded-xl bg-canvas-elevated border border-canvas-border text-slate-300 text-xs font-bold"
               >
                 取消
               </button>
               <button
                 type="button"
                 disabled={!nameInput.trim()}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={confirmRename}
-                className="flex-1 h-11 rounded-xl bg-emerald-500 text-[#052e16] text-xs font-extrabold disabled:opacity-40"
+                className="flex-1 h-10 rounded-xl bg-emerald-500 text-[#052e16] text-xs font-extrabold disabled:opacity-40"
               >
                 保存命名
               </button>

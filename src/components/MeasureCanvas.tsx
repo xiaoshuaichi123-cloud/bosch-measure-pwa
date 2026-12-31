@@ -9,8 +9,9 @@ import {
   Maximize2,
   Pencil,
   RefreshCw,
-  Trash2,
+  SlidersHorizontal,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   applyAngleSnap,
@@ -44,6 +45,8 @@ interface MeasureCanvasProps {
   bleBusy: boolean;
   laserArmed: boolean;
   twoStepRemoteMeasure: boolean;
+  laserFabPos: { xPct: number; yPct: number };
+  onLaserFabPosChange: (pos: { xPct: number; yPct: number }) => void;
   onLaserMeasureAction: () => void;
   onTurnLaserOff: () => void;
   onSelect: (id: string | null) => void;
@@ -55,7 +58,6 @@ interface MeasureCanvasProps {
   onEditText: (id: string) => void;
   onToggleLock: (id: string) => void;
   onLockedBlocked: (actionText: string) => void;
-  onDeleteSelected: () => void;
 }
 
 type DragAction =
@@ -68,6 +70,15 @@ type DragAction =
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
+
+function clampFabPct(xPct: number, yPct: number): { xPct: number; yPct: number } {
+  return {
+    xPct: Math.max(0.08, Math.min(0.92, xPct)),
+    yPct: Math.max(0.1, Math.min(0.91, yPct)),
+  };
+}
+
+const AUTO_HIDE_MS = 3500;
 
 export function MeasureCanvas({
   imageBlob,
@@ -86,6 +97,8 @@ export function MeasureCanvas({
   bleBusy,
   laserArmed,
   twoStepRemoteMeasure,
+  laserFabPos,
+  onLaserFabPosChange,
   onLaserMeasureAction,
   onTurnLaserOff,
   onSelect,
@@ -97,7 +110,6 @@ export function MeasureCanvas({
   onEditText,
   onToggleLock,
   onLockedBlocked,
-  onDeleteSelected,
 }: MeasureCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -107,6 +119,69 @@ export function MeasureCanvas({
   const viewRef = useRef({ zoom: 1, offX: 0, offY: 0, vw: 1, vh: 1, fitScale: 1 });
   const [zoomPct, setZoomPct] = useState(100);
   const [snapAxis, setSnapAxis] = useState<'H' | 'V' | null>(null);
+
+  // 自动隐藏浮动 UI 控制（颜色/锁定胶囊 + 右侧迷你按钮）
+  const [hudVisible, setHudVisible] = useState(true);
+  const [colorPickerOpen, setColorPickerOpen] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
+
+  // 可拖动圆形激光测距按钮状态
+  const [fabPos, setFabPos] = useState(() => clampFabPct(laserFabPos.xPct, laserFabPos.yPct));
+  const [fabDragging, setFabDragging] = useState(false);
+  const fabDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startXPct: number;
+    startYPct: number;
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!fabDragging) {
+      setFabPos(clampFabPct(laserFabPos.xPct, laserFabPos.yPct));
+    }
+  }, [laserFabPos.xPct, laserFabPos.yPct, fabDragging]);
+
+  const bumpHud = useCallback((keepOpen = false) => {
+    setHudVisible(true);
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (!keepOpen) {
+      hideTimerRef.current = window.setTimeout(() => {
+        setHudVisible(false);
+        setColorPickerOpen(false);
+        hideTimerRef.current = null;
+      }, AUTO_HIDE_MS);
+    }
+  }, []);
+
+  const hideHudNow = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    setHudVisible(false);
+    setColorPickerOpen(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 每次选中新标注时短暂显现属性胶囊，3.5s 无操作自动隐藏
+  useEffect(() => {
+    setColorPickerOpen(false);
+    if (selectedId && !readOnly) {
+      bumpHud(false);
+    }
+  }, [selectedId, readOnly, bumpHud]);
 
   const stateRef = useRef({
     annotations,
@@ -161,7 +236,7 @@ export function MeasureCanvas({
     const img = imgRef.current;
     const iw = img?.naturalWidth || imageWidth || 1000;
     const ih = img?.naturalHeight || imageHeight || 1000;
-    const fitScale = Math.min((vw * 0.96) / iw, (vh * 0.96) / ih);
+    const fitScale = Math.min((vw * 0.98) / iw, (vh * 0.98) / ih);
     viewRef.current.vw = vw;
     viewRef.current.vh = vh;
     viewRef.current.fitScale = fitScale;
@@ -204,10 +279,10 @@ export function MeasureCanvas({
     // 2.5x 局部放大镜 + 精准十字准星
     const mag = stateRef.current.magnifier;
     if (mag && stateRef.current.showMagnifier && img && img.complete) {
-      const radius = 58;
+      const radius = 56;
       const loupeZoom = 2.5;
-      const cx = mag.screenX > vw / 2 ? radius + 14 : vw - radius - 14;
-      const cy = radius + 54;
+      const cx = mag.screenX > vw / 2 ? radius + 12 : vw - radius - 12;
+      const cy = radius + 48;
 
       ctx.save();
       ctx.beginPath();
@@ -240,21 +315,21 @@ export function MeasureCanvas({
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.4;
       ctx.strokeStyle = mag.color;
       ctx.stroke();
 
       ctx.strokeStyle = 'rgba(255,255,255,0.92)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(cx - 16, cy);
+      ctx.moveTo(cx - 15, cy);
       ctx.lineTo(cx - 4, cy);
       ctx.moveTo(cx + 4, cy);
-      ctx.lineTo(cx + 16, cy);
-      ctx.moveTo(cx, cy - 16);
+      ctx.lineTo(cx + 15, cy);
+      ctx.moveTo(cx, cy - 15);
       ctx.lineTo(cx, cy - 4);
       ctx.moveTo(cx, cy + 4);
-      ctx.lineTo(cx, cy + 16);
+      ctx.lineTo(cx, cy + 15);
       ctx.stroke();
 
       ctx.beginPath();
@@ -317,6 +392,7 @@ export function MeasureCanvas({
     viewRef.current.offX = 0;
     viewRef.current.offY = 0;
     setZoomPct(100);
+    bumpHud(false);
     scheduleRender();
   };
 
@@ -365,6 +441,7 @@ export function MeasureCanvas({
     stateRef.current.snapHint = null;
     stateRef.current.magnifier = null;
     setSnapAxis(null);
+    hideHudNow();
     scheduleRender();
   };
 
@@ -378,7 +455,6 @@ export function MeasureCanvas({
       return;
     }
 
-    // 阅读模式严格只读：单指始终仅用于平移浏览
     if (readOnly) {
       dragRef.current = {
         kind: 'pan',
@@ -411,15 +487,16 @@ export function MeasureCanvas({
       hitType: hit.type,
     };
 
-    // 命中标注手柄
     if (hit.type === 'handle') {
       const target = annotations.find((a) => a.id === hit.id);
       if (target && (target.type === 'line' || target.type === 'rect')) {
         onSelect(target.id);
         if (target.locked) {
           onLockedBlocked('拖动位置');
+          bumpHud(false);
           return;
         }
+        hideHudNow();
         const anchor = hit.which === 'p1' ? target.p2 : target.p1;
         dragRef.current = {
           kind: 'move-handle',
@@ -440,12 +517,11 @@ export function MeasureCanvas({
       }
     }
 
-    // 命中标签或主体
     if (hit.type === 'label' || hit.type === 'body') {
       const target = annotations.find((a) => a.id === hit.id);
       if (target) {
         onSelect(target.id);
-        // 已锁定元素禁止启动拖动
+        bumpHud(false);
         if (target.locked) {
           if (hit.type === 'label') {
             onLockedBlocked('编辑数值');
@@ -467,8 +543,8 @@ export function MeasureCanvas({
       }
     }
 
-    // 空白区域操作按当前工具分流
     if (tool === 'line') {
+      hideHudNow();
       const id = createId();
       const newLine: LineAnnotation = {
         id,
@@ -492,6 +568,7 @@ export function MeasureCanvas({
     }
 
     if (tool === 'rect') {
+      hideHudNow();
       const id = createId();
       const newRect: RectAnnotation = {
         id,
@@ -552,6 +629,9 @@ export function MeasureCanvas({
     if (!drag) return;
 
     if (drag.kind === 'pan') {
+      if (Math.hypot(sx - drag.startX, sy - drag.startY) > 6) {
+        hideHudNow();
+      }
       viewRef.current.offX = drag.startOffX + (sx - drag.startX);
       viewRef.current.offY = drag.startOffY + (sy - drag.startY);
       scheduleRender();
@@ -633,6 +713,7 @@ export function MeasureCanvas({
       const dy = rawPt.y - drag.startPt.y;
       if (Math.hypot(dx * iw, dy * ih) * getTotalScale() > 4) {
         drag.moved = true;
+        hideHudNow();
       }
       if (!drag.moved) return;
       const list = draftAnnotationsRef.current ?? annotations;
@@ -699,6 +780,7 @@ export function MeasureCanvas({
         if (pxLen >= 20 && draft) {
           onAnnotationsChange(draft, true);
           onSelect(created.id);
+          bumpHud(false);
           return;
         }
       }
@@ -717,6 +799,7 @@ export function MeasureCanvas({
         if ((w >= 16 || h >= 16) && draft) {
           onAnnotationsChange(draft, true);
           onSelect(created.id);
+          bumpHud(false);
           return;
         }
       }
@@ -731,6 +814,7 @@ export function MeasureCanvas({
       if (draft) {
         onAnnotationsChange(draft, true);
       }
+      bumpHud(false);
       return;
     }
 
@@ -739,6 +823,7 @@ export function MeasureCanvas({
       draftAnnotationsRef.current = null;
       if (drag.moved && draft) {
         onAnnotationsChange(draft, true);
+        bumpHud(false);
         return;
       }
       if (isTap && tap.hitType === 'label') {
@@ -751,12 +836,14 @@ export function MeasureCanvas({
           }
         }
       }
+      bumpHud(false);
       scheduleRender();
       return;
     }
 
     if (drag.kind === 'pan' && isTap) {
       if (readOnly) {
+        bumpHud(false);
         scheduleRender();
         return;
       }
@@ -767,7 +854,9 @@ export function MeasureCanvas({
           return;
         }
       }
+      setColorPickerOpen(false);
       onSelect(null);
+      bumpHud(false);
     }
 
     scheduleRender();
@@ -783,7 +872,66 @@ export function MeasureCanvas({
     viewRef.current.offY = sy - vh / 2 - (sy - vh / 2 - offY) * ratio;
     viewRef.current.zoom = nextZoom;
     setZoomPct(Math.round(nextZoom * 100));
+    bumpHud(false);
     scheduleRender();
+  };
+
+  // 可拖动圆形激光测距按钮手势
+  const handleFabPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    fabDragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startXPct: fabPos.xPct,
+      startYPct: fabPos.yPct,
+      moved: false,
+    };
+  };
+
+  const handleFabPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = fabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+    if (!drag.moved && Math.hypot(dx, dy) > 6) {
+      drag.moved = true;
+      setFabDragging(true);
+    }
+    if (!drag.moved) return;
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    setFabPos(
+      clampFabPct(
+        drag.startXPct + dx / rect.width,
+        drag.startYPct + dy / rect.height
+      )
+    );
+  };
+
+  const handleFabPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = fabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    fabDragRef.current = null;
+    if (drag.moved) {
+      setFabDragging(false);
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const finalPos = clampFabPct(
+          drag.startXPct + (e.clientX - drag.startClientX) / rect.width,
+          drag.startYPct + (e.clientY - drag.startClientY) / rect.height
+        );
+        setFabPos(finalPos);
+        onLaserFabPosChange(finalPos);
+      }
+      return;
+    }
+    if (!bleBusy) {
+      onLaserMeasureAction();
+    }
   };
 
   const selectedAnn = annotations.find((a) => a.id === selectedId) ?? null;
@@ -799,7 +947,11 @@ export function MeasureCanvas({
       a.id === selectedAnn.id ? { ...a, color, updatedAt: Date.now() } : a
     );
     onAnnotationsChange(next, true);
+    setColorPickerOpen(false);
+    bumpHud(false);
   };
+
+  const isArmed = bleConnected && twoStepRemoteMeasure && laserArmed;
 
   return (
     <div ref={containerRef} className="relative flex-1 min-h-0 w-full overflow-hidden bg-[#090d12]">
@@ -815,233 +967,258 @@ export function MeasureCanvas({
         onWheel={handleWheel}
       />
 
-      {/* 顶部居中：选中标注浮动属性条（阅读模式隐藏） */}
+      {/* 顶部居中：极紧凑自动隐藏属性胶囊（默认仅 锁 + 单色圆点 + 改值，点色圆点展开5色） */}
       {!readOnly && selectedAnn && (
-        <div className="absolute left-1/2 -translate-x-1/2 top-2.5 z-20 max-w-[92%] flex items-center gap-1.5 px-2 py-1.5 rounded-2xl bg-[#10161f]/92 border border-canvas-border shadow-2xl backdrop-blur overflow-x-auto">
-          {/* 锁定 / 解锁按钮 */}
-          <button
-            type="button"
-            onClick={() => onToggleLock(selectedAnn.id)}
-            className={`h-8 px-2.5 rounded-lg border text-xs font-extrabold flex items-center gap-1 shrink-0 active:scale-95 transition-colors ${
-              isLocked
-                ? 'bg-amber-400 border-amber-300 text-[#1b1603]'
-                : 'bg-canvas-elevated border-canvas-border text-slate-200'
-            }`}
-            title={isLocked ? '点击解锁以允许修改或删除' : '锁定以防误删、误拖或误测覆盖'}
-          >
-            {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-            <span>{isLocked ? '已锁' : '锁定'}</span>
-          </button>
+        <div
+          className={`absolute left-1/2 -translate-x-1/2 top-2 z-20 flex flex-col items-center gap-1.5 transition-opacity duration-300 ${
+            hudVisible || colorPickerOpen
+              ? 'opacity-100'
+              : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#0e141d]/82 border border-white/15 shadow-xl backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => {
+                onToggleLock(selectedAnn.id);
+                bumpHud(false);
+              }}
+              className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-colors ${
+                isLocked
+                  ? 'bg-amber-400 text-[#1b1603]'
+                  : 'bg-white/10 text-slate-200'
+              }`}
+              title={isLocked ? '点击解锁' : '锁定防误操作'}
+            >
+              {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              <span>{isLocked ? '已锁' : '锁'}</span>
+            </button>
 
-          {/* 颜色快选 */}
-          <div
-            className={`flex items-center gap-1.5 px-1.5 border-x border-canvas-border shrink-0 ${
-              isLocked ? 'opacity-35' : ''
-            }`}
-          >
-            {ANNOTATION_COLORS.map((c) => (
-              <button
-                key={c.value}
-                type="button"
-                onClick={() => handleSetColor(c.value)}
-                className={`w-5 h-5 rounded-full border-2 transition-transform active:scale-90 ${
-                  selectedAnn.color === c.value ? 'border-white scale-110' : 'border-transparent'
-                }`}
-                style={{ backgroundColor: c.value }}
-                title={c.name}
+            {/* 单色圆点按钮（点开才展开 5 色，极大减少遮挡） */}
+            <button
+              type="button"
+              onClick={() => {
+                if (isLocked) {
+                  onLockedBlocked('修改颜色');
+                  return;
+                }
+                const nextOpen = !colorPickerOpen;
+                setColorPickerOpen(nextOpen);
+                bumpHud(nextOpen);
+              }}
+              className={`w-7 h-7 rounded-full flex items-center justify-center bg-white/10 active:scale-95 ${
+                isLocked ? 'opacity-40' : ''
+              }`}
+              title="切换标注颜色"
+            >
+              <span
+                className="w-4 h-4 rounded-full border border-white/80"
+                style={{ backgroundColor: selectedAnn.color }}
               />
-            ))}
+            </button>
+
+            {selectedAnn.type === 'line' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isLocked) onLockedBlocked('编辑数值');
+                  else onEditLineValue(selectedAnn);
+                }}
+                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                  isLocked
+                    ? 'bg-white/5 text-slate-500'
+                    : 'bg-emerald-500/25 text-emerald-200'
+                }`}
+              >
+                <Keyboard className="w-3 h-3" />
+                <span>{selectedAnn.valueMm !== null ? selectedAnn.valueMm : '填数'}</span>
+              </button>
+            )}
+
+            {selectedAnn.type === 'rect' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isLocked) onLockedBlocked('修改标签');
+                  else onEditRectLabel(selectedAnn);
+                }}
+                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                  isLocked ? 'bg-white/5 text-slate-500' : 'bg-sky-500/25 text-sky-200'
+                }`}
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{selectedAnn.label || '标签'}</span>
+              </button>
+            )}
+
+            {selectedAnn.type === 'text' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isLocked) onLockedBlocked('修改文字');
+                  else onEditText(selectedAnn.id);
+                }}
+                className={`h-7 px-2 rounded-full text-[11px] font-bold flex items-center gap-1 active:scale-95 ${
+                  isLocked ? 'bg-white/5 text-slate-500' : 'bg-yellow-400/25 text-yellow-200'
+                }`}
+              >
+                <Pencil className="w-3 h-3" />
+                <span>改字</span>
+              </button>
+            )}
           </div>
 
-          {selectedAnn.type === 'line' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isLocked) onLockedBlocked('编辑数值');
-                else onEditLineValue(selectedAnn);
-              }}
-              className={`h-8 px-2 rounded-lg border text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 ${
-                isLocked
-                  ? 'bg-canvas-bg border-canvas-border text-slate-500'
-                  : 'bg-emerald-500/20 border-emerald-500/45 text-emerald-300'
-              }`}
-            >
-              <Keyboard className="w-3.5 h-3.5" />
-              {selectedAnn.valueMm !== null ? `${selectedAnn.valueMm}` : '填数'}
-            </button>
+          {/* 展开的 5 色小圆点面板 */}
+          {colorPickerOpen && !isLocked && (
+            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-[#0e141d]/90 border border-white/15 shadow-xl backdrop-blur-md">
+              {ANNOTATION_COLORS.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  onClick={() => handleSetColor(c.value)}
+                  className={`w-6 h-6 rounded-full border-2 transition-transform active:scale-90 ${
+                    selectedAnn.color === c.value ? 'border-white scale-110' : 'border-transparent'
+                  }`}
+                  style={{ backgroundColor: c.value }}
+                  title={c.name}
+                />
+              ))}
+            </div>
           )}
-
-          {selectedAnn.type === 'rect' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isLocked) onLockedBlocked('修改标签');
-                else onEditRectLabel(selectedAnn);
-              }}
-              className={`h-8 px-2 rounded-lg border text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 ${
-                isLocked
-                  ? 'bg-canvas-bg border-canvas-border text-slate-500'
-                  : 'bg-sky-500/20 border-sky-500/45 text-sky-300'
-              }`}
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              {selectedAnn.label || '标签'}
-            </button>
-          )}
-
-          {selectedAnn.type === 'text' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isLocked) onLockedBlocked('修改文字');
-                else onEditText(selectedAnn.id);
-              }}
-              className={`h-8 px-2 rounded-lg border text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 ${
-                isLocked
-                  ? 'bg-canvas-bg border-canvas-border text-slate-500'
-                  : 'bg-yellow-400/20 border-yellow-400/45 text-yellow-300'
-              }`}
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              改字
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              if (isLocked) onLockedBlocked('删除');
-              else onDeleteSelected();
-            }}
-            className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 active:scale-95 ${
-              isLocked
-                ? 'bg-canvas-bg border-canvas-border text-slate-600'
-                : 'bg-rose-500/20 border-rose-500/45 text-rose-300'
-            }`}
-            title={isLocked ? '已锁定，请先解锁' : '删除标注'}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
 
-      {/* 右上角轻量控制浮标：编辑模式含平移切换；阅读模式仅保留缩放/复位 */}
-      <div className={`absolute right-2.5 ${readOnly ? 'top-2.5' : 'top-14'} flex flex-col gap-1.5 z-10`}>
+      {/* 右上角自动隐藏迷你控制浮标（平移 / 缩放复位） */}
+      <div
+        className={`absolute right-2 top-2 flex flex-col gap-1.5 z-10 transition-opacity duration-300 ${
+          hudVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
         {!readOnly && (
           <button
             type="button"
-            onClick={() => onToolChange(tool === 'select' ? 'line' : 'select')}
-            className={`w-10 h-10 rounded-xl border flex items-center justify-center shadow-lg active:scale-95 transition-colors ${
+            onClick={() => {
+              onToolChange(tool === 'select' ? 'line' : 'select');
+              bumpHud(false);
+            }}
+            className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-lg active:scale-95 backdrop-blur-md ${
               tool === 'select'
-                ? 'bg-emerald-500 border-emerald-400 text-[#052e16]'
-                : 'bg-[#121821]/85 border-canvas-border text-slate-200'
+                ? 'bg-emerald-500/90 border-emerald-300 text-[#052e16]'
+                : 'bg-[#0e141d]/75 border-white/15 text-slate-200'
             }`}
-            title="单指平移/选择模式"
+            title="单指平移/选择"
           >
-            <Hand className="w-4 h-4" />
+            <Hand className="w-3.5 h-3.5" />
           </button>
         )}
 
         <button
           type="button"
           onClick={resetView}
-          className="w-10 h-10 rounded-xl bg-[#121821]/85 border border-canvas-border text-slate-200 flex flex-col items-center justify-center shadow-lg active:scale-95"
+          className="w-8 h-8 rounded-full bg-[#0e141d]/75 border border-white/15 text-slate-200 flex flex-col items-center justify-center shadow-lg active:scale-95 backdrop-blur-md"
           title="复位适配屏幕"
         >
-          <Maximize2 className="w-3.5 h-3.5" />
-          <span className="text-[9px] font-mono leading-none mt-0.5">{zoomPct}%</span>
+          <Maximize2 className="w-3 h-3" />
+          <span className="text-[7px] font-mono leading-none mt-0.5">{zoomPct}%</span>
         </button>
       </div>
+
+      {/* 浮标隐藏时右上角极简半透明唤出微点 */}
+      {!hudVisible && (
+        <button
+          type="button"
+          onClick={() => bumpHud(false)}
+          className="absolute right-2 top-2 z-10 w-7 h-7 rounded-full bg-black/35 border border-white/15 text-white/70 flex items-center justify-center active:scale-95"
+          title="显示画板工具"
+          aria-label="显示画板工具"
+        >
+          <SlidersHorizontal className="w-3 h-3" />
+        </button>
+      )}
 
       {/* 水平/垂直自动吸附提示徽章 */}
       {!readOnly && snapAxis && (
         <div
-          className={`absolute left-1/2 -translate-x-1/2 ${
-            selectedAnn ? 'top-14' : 'top-3'
-          } px-3 py-1 rounded-full text-xs font-bold border shadow-lg pointer-events-none z-10 ${
+          className={`absolute left-1/2 -translate-x-1/2 top-11 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shadow-lg pointer-events-none z-10 ${
             snapAxis === 'H'
               ? 'bg-sky-500/20 border-sky-400 text-sky-200'
               : 'bg-yellow-400/20 border-yellow-300 text-yellow-200'
           }`}
         >
-          {snapAxis === 'H' ? '— 水平已自动拉直' : '| 垂直已自动拉直'}
+          {snapAxis === 'H' ? '— 水平已拉直' : '| 垂直已拉直'}
         </div>
       )}
 
       {/* 左下角极简单位说明角标 */}
       {hideUnitMm && (
-        <div className="pointer-events-none absolute left-2.5 bottom-3 z-10 px-2 py-0.5 rounded-md bg-black/45 border border-white/15 text-[11px] font-bold text-slate-200/90 backdrop-blur-[2px]">
+        <div className="pointer-events-none absolute left-2 bottom-2 z-10 px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-[10px] font-bold text-slate-200/85">
           单位: mm
         </div>
       )}
 
-      {/* 空白引导提示（阅读模式不显示编辑引导） */}
-      {!readOnly && annotations.length === 0 && (
-        <div className="pointer-events-none absolute left-2.5 bottom-10 px-2.5 py-1 rounded-full bg-black/60 border border-canvas-border text-[10px] text-slate-300 whitespace-nowrap">
-          单指{tool === 'line' ? '拖动画线' : tool === 'rect' ? '拖动框选' : tool === 'text' ? '点击加字' : '拖拽平移'} · 双指缩放
-        </div>
-      )}
-
-      {/* 右下角常驻单手大号两步「开启激光 → 点击测距」拇指操作区（阅读模式隐藏） */}
+      {/* 可自由拖动的迷你圆形「开启激光 → 点击测距」悬浮图标（48px） */}
       {!readOnly && (
-        <div className="absolute right-3 bottom-3 z-20 flex flex-col items-end gap-1.5">
-          {bleConnected && twoStepRemoteMeasure && laserArmed && (
+        <div
+          className="absolute z-20 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1"
+          style={{
+            left: `${fabPos.xPct * 100}%`,
+            top: `${fabPos.yPct * 100}%`,
+          }}
+        >
+          {isArmed && (
             <button
               type="button"
-              onClick={onTurnLaserOff}
-              className="h-8 px-3 rounded-xl bg-black/80 border border-amber-300/60 text-amber-200 text-[11px] font-bold shadow-lg active:scale-95"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTurnLaserOff();
+              }}
+              className="w-6 h-6 rounded-full bg-black/80 border border-amber-300/70 text-amber-200 flex items-center justify-center shadow-md active:scale-90"
+              title="关激光"
+              aria-label="关激光"
             >
-              关激光
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
           <button
             type="button"
-            disabled={bleBusy}
-            onClick={onLaserMeasureAction}
-            className={`h-14 px-4 rounded-2xl border-2 font-extrabold text-sm flex items-center gap-2 shadow-2xl active:scale-95 transition-all ${
+            onPointerDown={handleFabPointerDown}
+            onPointerMove={handleFabPointerMove}
+            onPointerUp={handleFabPointerUp}
+            onPointerCancel={handleFabPointerUp}
+            className={`w-12 h-12 rounded-full border-2 flex items-center justify-center shadow-2xl touch-none select-none transition-shadow ${
+              fabDragging ? 'scale-110 opacity-95' : 'active:scale-90'
+            } ${
               bleBusy
-                ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                ? 'bg-amber-500/35 border-amber-300 text-amber-100'
+                : isArmed
+                ? 'bg-amber-400 border-white text-[#1b1603] shadow-[0_0_22px_rgba(250,204,21,0.75)] animate-pulse'
                 : bleConnected
-                ? twoStepRemoteMeasure && laserArmed
-                  ? 'bg-amber-400 border-white text-[#1b1603] shadow-[0_0_26px_rgba(250,204,21,0.65)] animate-pulse'
-                  : 'bg-emerald-500 border-emerald-300 text-[#052e16] shadow-[0_0_24px_rgba(34,197,94,0.45)]'
+                ? 'bg-emerald-500/90 border-emerald-200 text-[#052e16] shadow-[0_0_16px_rgba(34,197,94,0.45)]'
                 : bleCanReconnect
-                ? 'bg-amber-400 border-amber-200 text-[#1b1603] shadow-[0_0_18px_rgba(250,204,21,0.35)]'
-                : 'bg-[#111923]/92 border-emerald-500/70 text-emerald-300'
+                ? 'bg-amber-400/90 border-amber-200 text-[#1b1603]'
+                : 'bg-[#0e151e]/85 border-emerald-500/70 text-emerald-300 backdrop-blur-sm'
             }`}
+            title={
+              bleConnected
+                ? twoStepRemoteMeasure
+                  ? isArmed
+                    ? '点击测距（可拖动调整位置）'
+                    : '点击开启激光（可拖动调整位置）'
+                  : '点击测距（可拖动调整位置）'
+                : bleCanReconnect
+                ? '点击重连测距仪（可拖动）'
+                : '点击连接测距仪（可拖动）'
+            }
+            aria-label="激光测距"
           >
             {bleBusy ? (
-              <>
-                <Loader2 className="w-5 h-5 animate-spin" />
-                <span>连接中...</span>
-              </>
+              <Loader2 className="w-5 h-5 animate-spin" />
             ) : bleConnected ? (
-              twoStepRemoteMeasure && !laserArmed ? (
-                <>
-                  <Crosshair className="w-5 h-5 stroke-[2.5]" />
-                  <span>开启激光</span>
-                </>
-              ) : twoStepRemoteMeasure && laserArmed ? (
-                <>
-                  <Crosshair className="w-5 h-5 stroke-[2.8]" />
-                  <span>点击测距</span>
-                </>
-              ) : (
-                <>
-                  <Crosshair className="w-5 h-5 stroke-[2.5]" />
-                  <span>激光测距</span>
-                </>
-              )
+              <Crosshair className={`w-5 h-5 ${isArmed ? 'stroke-[2.8]' : 'stroke-[2.4]'}`} />
             ) : bleCanReconnect ? (
-              <>
-                <RefreshCw className="w-5 h-5 stroke-[2.4]" />
-                <span>重连测距</span>
-              </>
+              <RefreshCw className="w-5 h-5 stroke-[2.3]" />
             ) : (
-              <>
-                <Bluetooth className="w-5 h-5" />
-                <span>连测距仪</span>
-              </>
+              <Bluetooth className="w-5 h-5" />
             )}
           </button>
         </div>

@@ -2,7 +2,11 @@ import { useState } from 'react';
 import {
   Bluetooth,
   BluetoothOff,
+  ChevronDown,
+  ChevronUp,
+  Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   X,
@@ -15,7 +19,15 @@ import {
   DEFAULT_REMOTE_TRIGGER_HEX,
   type BoschBleSnapshot,
 } from '../services/boschBle';
-import { ANNOTATION_COLORS, type AppSettings } from '../types/measure';
+import {
+  ANNOTATION_COLORS,
+  DEFAULT_LASER_FAB_POS,
+  DEFAULT_STEP_PRESETS,
+  LINE_LABEL_PRESETS,
+  SPACE_PRESETS,
+  TEXT_PRESETS,
+  type AppSettings,
+} from '../types/measure';
 
 interface SettingsModalProps {
   open: boolean;
@@ -47,10 +59,64 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [simInput, setSimInput] = useState('1872');
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [textDraft, setTextDraft] = useState('');
+  const [spaceDraft, setSpaceDraft] = useState('');
+  const [labelDraft, setLabelDraft] = useState('');
+  const [stepDraft, setStepDraft] = useState('');
 
   if (!open) return null;
 
   const isConnected = ble.connectionState === 'connected';
+
+  const splitWords = (raw: string) =>
+    raw
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const addWords = (
+    key: 'customTextPresets' | 'customSpacePresets' | 'customLineLabelPresets',
+    raw: string,
+    clearFn: (v: string) => void
+  ) => {
+    const incoming = splitWords(raw);
+    if (incoming.length === 0) return;
+    const current = settings[key];
+    const merged = [...current];
+    for (const w of incoming) {
+      if (!merged.includes(w)) merged.push(w);
+    }
+    onUpdateSettings({ [key]: merged } as Partial<AppSettings>);
+    clearFn('');
+  };
+
+  const removeWord = (
+    key: 'customTextPresets' | 'customSpacePresets' | 'customLineLabelPresets',
+    word: string
+  ) => {
+    onUpdateSettings({
+      [key]: settings[key].filter((w) => w !== word),
+    } as Partial<AppSettings>);
+  };
+
+  const addSteps = () => {
+    const nums = splitWords(stepDraft)
+      .map((s) => parseInt(s, 10))
+      .filter((n) => Number.isFinite(n) && n > 0 && n <= 9999);
+    if (nums.length === 0) return;
+    const merged = Array.from(new Set([...settings.customStepPresets, ...nums])).sort(
+      (a, b) => a - b
+    );
+    onUpdateSettings({ customStepPresets: merged });
+    setStepDraft('');
+  };
+
+  const removeStep = (val: number) => {
+    onUpdateSettings({
+      customStepPresets: settings.customStepPresets.filter((n) => n !== val),
+    });
+  };
 
   const toggleRow = (
     label: string,
@@ -279,6 +345,278 @@ export function SettingsModal({
                 <option value={0}>保留 100% 原始分辨率（注意大项目内存）</option>
               </select>
             </div>
+          </section>
+
+          {/* 自定义候选词库后台管理（可折叠） */}
+          <section className="pt-3 border-t border-canvas-border space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setPresetsOpen((v) => !v)}
+              className="w-full h-10 px-3 rounded-xl bg-canvas-surface border border-canvas-border text-xs font-bold text-slate-100 flex items-center justify-between"
+            >
+              <span>自定义候选词库管理（备注 / 空间 / 减尺）</span>
+              {presetsOpen ? (
+                <ChevronUp className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {presetsOpen && (
+              <div className="space-y-4 rounded-xl bg-[#0b1017] border border-canvas-border p-3">
+                {/* 1. 文字备注/点位 */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-emerald-300">
+                      文字备注 / 点位词库
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ customTextPresets: [...TEXT_PRESETS] })
+                      }
+                      className="text-[10px] text-slate-400 flex items-center gap-0.5 hover:text-white"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {settings.customTextPresets.map((w) => (
+                      <span
+                        key={w}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-canvas-elevated border border-canvas-border text-[11px] text-slate-200"
+                      >
+                        {w}
+                        <button
+                          type="button"
+                          onClick={() => removeWord('customTextPresets', w)}
+                          className="text-slate-400 hover:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={textDraft}
+                      onChange={(e) => setTextDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          addWords('customTextPresets', textDraft, setTextDraft);
+                        }
+                      }}
+                      placeholder="新增词（支持空格或逗号批量添加）"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-canvas-bg border border-canvas-border text-[11px] text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addWords('customTextPresets', textDraft, setTextDraft)
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 text-[11px] font-bold flex items-center gap-0.5 shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      添加
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. 空间命名 */}
+                <div className="space-y-1.5 pt-2.5 border-t border-canvas-border/60">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-sky-300">
+                      空间命名词库
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ customSpacePresets: [...SPACE_PRESETS] })
+                      }
+                      className="text-[10px] text-slate-400 flex items-center gap-0.5 hover:text-white"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {settings.customSpacePresets.map((w) => (
+                      <span
+                        key={w}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-canvas-elevated border border-canvas-border text-[11px] text-slate-200"
+                      >
+                        {w}
+                        <button
+                          type="button"
+                          onClick={() => removeWord('customSpacePresets', w)}
+                          className="text-slate-400 hover:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={spaceDraft}
+                      onChange={(e) => setSpaceDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          addWords('customSpacePresets', spaceDraft, setSpaceDraft);
+                        }
+                      }}
+                      placeholder="如：衣帽间 书房 儿童房"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-canvas-bg border border-canvas-border text-[11px] text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addWords('customSpacePresets', spaceDraft, setSpaceDraft)
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-sky-500/20 border border-sky-500/45 text-sky-300 text-[11px] font-bold flex items-center gap-0.5 shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      添加
+                    </button>
+                  </div>
+                </div>
+
+                {/* 3. 尺寸线备注 */}
+                <div className="space-y-1.5 pt-2.5 border-t border-canvas-border/60">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-yellow-300">
+                      尺寸线备注词库
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          customLineLabelPresets: [...LINE_LABEL_PRESETS],
+                        })
+                      }
+                      className="text-[10px] text-slate-400 flex items-center gap-0.5 hover:text-white"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {settings.customLineLabelPresets.map((w) => (
+                      <span
+                        key={w}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-canvas-elevated border border-canvas-border text-[11px] text-slate-200"
+                      >
+                        {w}
+                        <button
+                          type="button"
+                          onClick={() => removeWord('customLineLabelPresets', w)}
+                          className="text-slate-400 hover:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={labelDraft}
+                      onChange={(e) => setLabelDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          addWords('customLineLabelPresets', labelDraft, setLabelDraft);
+                        }
+                      }}
+                      placeholder="如：毛坯 贴砖后 见光板"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-canvas-bg border border-canvas-border text-[11px] text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addWords('customLineLabelPresets', labelDraft, setLabelDraft)
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-yellow-400/20 border border-yellow-400/45 text-yellow-200 text-[11px] font-bold flex items-center gap-0.5 shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      添加
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4. 常用减尺步长 */}
+                <div className="space-y-1.5 pt-2.5 border-t border-canvas-border/60">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-amber-300">
+                      常用减尺步长 (mm)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          customStepPresets: [...DEFAULT_STEP_PRESETS],
+                        })
+                      }
+                      className="text-[10px] text-slate-400 flex items-center gap-0.5 hover:text-white"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      恢复默认
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {settings.customStepPresets.map((n) => (
+                      <span
+                        key={n}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-canvas-elevated border border-canvas-border font-mono text-[11px] text-amber-200"
+                      >
+                        {n}
+                        <button
+                          type="button"
+                          onClick={() => removeStep(n)}
+                          className="text-slate-400 hover:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={stepDraft}
+                      onChange={(e) => setStepDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') addSteps();
+                      }}
+                      placeholder="如：9 16 22 36"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-[11px] text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={addSteps}
+                      className="h-8 px-2.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[11px] font-bold flex items-center gap-0.5 shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      添加
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ laserFabPos: { ...DEFAULT_LASER_FAB_POS } })
+              }
+              className="w-full h-9 rounded-lg bg-canvas-surface border border-canvas-border text-[11px] font-bold text-slate-300 flex items-center justify-center gap-1.5 active:scale-95"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              重置圆形测距按钮位置到右下角
+            </button>
           </section>
 
           {/* 自定义 HEX 协议指令 */}

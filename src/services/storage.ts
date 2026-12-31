@@ -66,7 +66,28 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      laserFabPos:
+        parsed.laserFabPos &&
+        typeof parsed.laserFabPos.xPct === 'number' &&
+        typeof parsed.laserFabPos.yPct === 'number'
+          ? parsed.laserFabPos
+          : { ...DEFAULT_SETTINGS.laserFabPos },
+      customTextPresets: Array.isArray(parsed.customTextPresets)
+        ? parsed.customTextPresets
+        : [...DEFAULT_SETTINGS.customTextPresets],
+      customSpacePresets: Array.isArray(parsed.customSpacePresets)
+        ? parsed.customSpacePresets
+        : [...DEFAULT_SETTINGS.customSpacePresets],
+      customLineLabelPresets: Array.isArray(parsed.customLineLabelPresets)
+        ? parsed.customLineLabelPresets
+        : [...DEFAULT_SETTINGS.customLineLabelPresets],
+      customStepPresets: Array.isArray(parsed.customStepPresets)
+        ? parsed.customStepPresets
+        : [...DEFAULT_SETTINGS.customStepPresets],
+    };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

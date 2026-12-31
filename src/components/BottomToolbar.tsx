@@ -36,14 +36,14 @@ export function BottomToolbar({
   isSelectedLocked = false,
 }: BottomToolbarProps) {
   const toolBtnClass = (active: boolean) =>
-    `flex-1 min-w-0 h-14 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-all active:scale-95 ${
+    `flex-1 min-w-0 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-all active:scale-95 ${
       active
-        ? 'bg-emerald-500 text-[#052e16] shadow-[0_0_14px_rgba(34,197,94,0.35)]'
+        ? 'bg-emerald-500 text-[#052e16] shadow-[0_0_12px_rgba(34,197,94,0.3)]'
         : 'bg-canvas-elevated text-slate-300 border border-canvas-border'
     }`;
 
   const actionBtnClass = (enabled: boolean, danger = false, locked = false) =>
-    `flex-1 min-w-0 h-14 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold border transition-all ${
+    `flex-1 min-w-0 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold border transition-all ${
       locked
         ? 'bg-amber-500/10 border-amber-500/35 text-amber-300/70 active:scale-95'
         : enabled
@@ -54,14 +54,14 @@ export function BottomToolbar({
     }`;
 
   return (
-    <nav className="safe-bottom shrink-0 z-30 bg-[#0d1219]/95 backdrop-blur border-t border-canvas-border px-1.5 py-1.5">
+    <nav className="safe-bottom shrink-0 z-30 bg-[#0d1219]/95 backdrop-blur border-t border-canvas-border px-1.5 py-1">
       <div className="flex items-center gap-1 max-w-2xl mx-auto">
         <button
           type="button"
           onClick={onAddPhoto}
-          className="flex-1 min-w-0 h-14 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold active:scale-95"
+          className="flex-1 min-w-0 h-12 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold active:scale-95"
         >
-          <Camera className="w-5 h-5" />
+          <Camera className="w-4 h-4" />
           <span>拍照</span>
         </button>
 
@@ -70,7 +70,7 @@ export function BottomToolbar({
           onClick={() => onToolChange('line')}
           className={toolBtnClass(tool === 'line')}
         >
-          <MoveRight className="w-5 h-5" />
+          <MoveRight className="w-4 h-4" />
           <span>画线</span>
         </button>
 
@@ -88,7 +88,7 @@ export function BottomToolbar({
           onClick={() => onToolChange('text')}
           className={toolBtnClass(tool === 'text')}
         >
-          <Type className="w-5 h-5" />
+          <Type className="w-4 h-4" />
           <span>文字</span>
         </button>
 
@@ -101,7 +101,7 @@ export function BottomToolbar({
           {isSelectedLocked ? (
             <Lock className="w-4 h-4 text-amber-300" />
           ) : (
-            <Keyboard className="w-5 h-5 text-yellow-300" />
+            <Keyboard className="w-4 h-4 text-yellow-300" />
           )}
           <span>手输</span>
         </button>
@@ -112,7 +112,7 @@ export function BottomToolbar({
           disabled={!canUndo}
           className={actionBtnClass(canUndo)}
         >
-          <Undo2 className="w-5 h-5" />
+          <Undo2 className="w-4 h-4" />
           <span>撤销</span>
         </button>
 
@@ -125,7 +125,7 @@ export function BottomToolbar({
           {isSelectedLocked ? (
             <Lock className="w-4 h-4 text-amber-300" />
           ) : (
-            <Trash2 className="w-5 h-5" />
+            <Trash2 className="w-4 h-4" />
           )}
           <span>删除</span>
         </button>

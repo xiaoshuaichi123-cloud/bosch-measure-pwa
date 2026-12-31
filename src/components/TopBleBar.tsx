@@ -10,6 +10,7 @@ import {
   LogOut,
   RefreshCw,
   Settings,
+  Share2,
   Zap,
 } from 'lucide-react';
 import type { BoschBleSnapshot } from '../services/boschBle';
@@ -17,6 +18,9 @@ import type { BoschBleSnapshot } from '../services/boschBle';
 interface TopBleBarProps {
   title: string;
   subtitle?: string;
+  /** 画板页紧凑展示当前照片名与导出图标，省去单独信息横条 */
+  photoTitle?: string;
+  onSharePhoto?: () => void;
   showBack?: boolean;
   onBack?: () => void;
   ble: BoschBleSnapshot;
@@ -37,6 +41,8 @@ interface TopBleBarProps {
 export function TopBleBar({
   title,
   subtitle,
+  photoTitle,
+  onSharePhoto,
   showBack,
   onBack,
   ble,
@@ -123,7 +129,7 @@ export function TopBleBar({
 
           <div className="min-w-0 flex-1">
             <div className="text-sm font-bold text-white truncate leading-tight">
-              {title}
+              {photoTitle || title}
             </div>
             {subtitle && (
               <div className="text-[10px] text-sky-300/80 truncate leading-tight">
@@ -131,6 +137,18 @@ export function TopBleBar({
               </div>
             )}
           </div>
+
+          {onSharePhoto && (
+            <button
+              type="button"
+              onClick={onSharePhoto}
+              className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/45 flex items-center justify-center text-emerald-300 shrink-0 active:scale-95"
+              title="导出当前标注图"
+              aria-label="导出当前标注图"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
     );
@@ -155,16 +173,16 @@ export function TopBleBar({
         </div>
       )}
 
-      <div className="px-2.5 py-2 flex items-center gap-1.5">
+      <div className="px-2 py-1.5 flex items-center gap-1.5">
         {/* 返回 / 图标 */}
         {showBack ? (
           <button
             type="button"
             onClick={onBack}
-            className="w-9 h-9 rounded-lg bg-canvas-elevated border border-canvas-border flex items-center justify-center text-slate-200 shrink-0 active:scale-95"
+            className="w-8 h-8 rounded-lg bg-canvas-elevated border border-canvas-border flex items-center justify-center text-slate-200 shrink-0 active:scale-95"
             aria-label="返回"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-4 h-4" />
           </button>
         ) : (
           <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
@@ -193,45 +211,47 @@ export function TopBleBar({
               <button
                 type="button"
                 onClick={() => setShowConnectMenu((v) => !v)}
-                className="h-9 px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/50 text-emerald-300 text-xs font-bold flex items-center gap-1.5 shrink-0 active:scale-95"
+                className="h-8 px-2 rounded-lg bg-emerald-500/15 border border-emerald-500/50 text-emerald-300 text-[11px] font-bold flex items-center gap-1 shrink-0 active:scale-95"
               >
                 <span
-                  className={`w-2.5 h-2.5 rounded-full bg-emerald-400 transition-transform duration-150 ${
+                  className={`w-2 h-2 rounded-full bg-emerald-400 transition-transform duration-150 ${
                     pulseActive ? 'scale-125 shadow-[0_0_10px_#22c55e]' : ''
                   }`}
                 />
                 <BluetoothConnected className="w-3.5 h-3.5" />
-                <span className="max-w-[54px] truncate">
-                  {wakeLocked ? '常亮' : '已连'}
-                </span>
+                {!photoTitle && (
+                  <span className="max-w-[46px] truncate">
+                    {wakeLocked ? '常亮' : '已连'}
+                  </span>
+                )}
               </button>
             ) : isBusy ? (
               <button
                 type="button"
                 disabled
-                className="h-9 px-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                className="h-8 px-2 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center gap-1 shrink-0"
               >
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{ble.connectionState === 'reconnecting' ? '重连中' : '连接中'}</span>
+                {!photoTitle && <span>{ble.connectionState === 'reconnecting' ? '重连' : '连接'}</span>}
               </button>
             ) : isUnexpectedDrop ? (
               <button
                 type="button"
                 onClick={onReconnect}
-                className="h-9 px-2.5 rounded-lg bg-amber-400 text-[#1b1603] text-xs font-extrabold flex items-center gap-1 shrink-0 active:scale-95"
+                className="h-8 px-2 rounded-lg bg-amber-400 text-[#1b1603] text-[11px] font-extrabold flex items-center gap-1 shrink-0 active:scale-95"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                重连
+                <span>重连</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setShowConnectMenu((v) => !v)}
-                className="h-9 px-2.5 rounded-lg bg-canvas-elevated border border-canvas-border text-slate-300 text-xs font-semibold flex items-center gap-1.5 shrink-0 active:scale-95"
+                className="h-8 px-2 rounded-lg bg-canvas-elevated border border-canvas-border text-slate-300 text-[11px] font-semibold flex items-center gap-1 shrink-0 active:scale-95"
               >
-                <span className="w-2 h-2 rounded-full bg-slate-500" />
+                <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
                 <Bluetooth className="w-3.5 h-3.5 text-sky-400" />
-                <span>连蓝牙</span>
+                {!photoTitle && <span>连蓝牙</span>}
               </button>
             )}
 
@@ -305,7 +325,7 @@ export function TopBleBar({
               type="button"
               onClick={onApplyLastReading}
               disabled={!ble.lastMeasurement}
-              className={`h-9 px-2.5 rounded-lg border font-mono text-xs font-bold tabular-nums flex items-center gap-1 min-w-0 shrink transition-colors active:scale-95 ${
+              className={`h-8 px-2 rounded-lg border font-mono text-xs font-bold tabular-nums flex items-center gap-0.5 shrink-0 transition-colors active:scale-95 ${
                 ble.lastMeasurement
                   ? hasSelectedLine
                     ? 'bg-[#090d12] border-emerald-500/60 text-emerald-300'
@@ -314,21 +334,37 @@ export function TopBleBar({
               }`}
               title={hasSelectedLine ? '点击将最近读数填入选中标注线' : '最近一次读数'}
             >
-              <span className="truncate">
-                {ble.lastMeasurement ? `${ble.lastMeasurement.mm}` : '----'}
-              </span>
-              <span className="text-[10px] opacity-70">mm</span>
+              <span>{ble.lastMeasurement ? `${ble.lastMeasurement.mm}` : '----'}</span>
             </button>
+          )}
+
+          {/* 画板页内联照片名（省去独立次级信息条） */}
+          {photoTitle && (
+            <span className="min-w-0 flex-1 text-[11px] font-bold text-slate-300 truncate px-0.5">
+              {photoTitle}
+            </span>
           )}
         </div>
 
-        {/* 右侧：可选模拟按钮 + 设置 */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* 右侧：可选导出/模拟按钮 + 设置 */}
+        <div className="flex items-center gap-1 shrink-0">
+          {onSharePhoto && (
+            <button
+              type="button"
+              onClick={onSharePhoto}
+              className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/45 flex items-center justify-center text-emerald-300 active:scale-95"
+              title="导出当前标注图"
+              aria-label="导出当前标注图"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           {showSimButton && (
             <button
               type="button"
               onClick={onSimulate}
-              className="h-9 px-2 rounded-lg bg-yellow-400/15 border border-yellow-400/45 text-yellow-300 text-xs font-bold flex items-center gap-1 active:scale-95"
+              className="h-8 px-2 rounded-lg bg-yellow-400/15 border border-yellow-400/45 text-yellow-300 text-[11px] font-bold flex items-center gap-1 active:scale-95"
               title="仅无真机调试：随机生成模拟测距值"
             >
               <Zap className="w-3.5 h-3.5" />
@@ -339,7 +375,7 @@ export function TopBleBar({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="w-9 h-9 rounded-lg bg-canvas-elevated border border-canvas-border flex items-center justify-center text-slate-300 active:scale-95"
+            className="w-8 h-8 rounded-lg bg-canvas-elevated border border-canvas-border flex items-center justify-center text-slate-300 active:scale-95"
             aria-label="设置"
           >
             <Settings className="w-4 h-4" />

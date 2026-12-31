@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useVisualViewport } from '../hooks/useVisualViewport';
 import type { ProjectWithStats } from '../types/measure';
 
 interface ProjectListPageProps {
@@ -57,6 +58,7 @@ export function ProjectListPage({
   const [nameInput, setNameInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const vp = useVisualViewport(Boolean(!readOnly && modalMode));
 
   const openCreate = () => {
     setModalMode('create');
@@ -324,14 +326,15 @@ export function ProjectListPage({
         )}
       </div>
 
-      {/* 新建 / 编辑项目弹窗（阅读模式绝不渲染） */}
+      {/* 新建 / 编辑项目弹窗（阅读模式绝不渲染，防输入法遮挡） */}
       {!readOnly && modalMode && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center p-3 sm:items-center sm:p-4 overflow-y-auto"
+          style={{ top: vp.offsetTop, height: vp.height }}
           onClick={() => setModalMode(null)}
         >
           <div
-            className="w-full sm:max-w-sm bg-[#111720] border-t sm:border border-canvas-border rounded-t-2xl sm:rounded-2xl p-4 safe-bottom shadow-2xl space-y-3"
+            className="w-full sm:max-w-sm bg-[#111720] border border-canvas-border rounded-2xl p-4 shadow-2xl space-y-3 max-h-full overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">

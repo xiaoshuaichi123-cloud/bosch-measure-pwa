@@ -115,9 +115,56 @@ export interface AppSettings {
   laserOnHex: string;
   /** 关激光 HEX 指令（默认 C0 42 00 1E） */
   laserOffHex: string;
+  /** 可拖动圆形激光按钮在画布上的相对位置 */
+  laserFabPos: { xPct: number; yPct: number };
+  /** 自定义文字备注 / 点位候选词 */
+  customTextPresets: string[];
+  /** 自定义空间命名候选词 */
+  customSpacePresets: string[];
+  /** 自定义尺寸线备注候选词 */
+  customLineLabelPresets: string[];
+  /** 自定义减尺步长候选值 */
+  customStepPresets: number[];
   /** 上次全量备份时间戳 */
   lastBackupAt?: number;
 }
+
+export const SPACE_PRESETS = [
+  '客厅电视墙',
+  '主卧衣柜',
+  '厨房橱柜',
+  '阳台柜',
+  '卫生间',
+  '玄关柜',
+  '次卧',
+  '餐厅酒柜',
+] as const;
+
+export const TEXT_PRESETS = [
+  '强电箱',
+  '弱电箱',
+  '插座',
+  '下水管',
+  '烟道',
+  '梁高',
+  '燃气表',
+  '空调孔',
+] as const;
+
+export const LINE_LABEL_PRESETS = [
+  '净宽',
+  '净高',
+  '扣板厚',
+  '吊顶下',
+  '窗台高',
+  '踢脚线',
+  '收口',
+  '预留地板',
+] as const;
+
+export const DEFAULT_STEP_PRESETS = [5, 10, 15, 18, 20, 50] as const;
+
+export const DEFAULT_LASER_FAB_POS = { xPct: 0.9, yPct: 0.88 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   remoteTriggerHex: 'C0 40 00 EE',
@@ -135,6 +182,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   twoStepRemoteMeasure: true,
   laserOnHex: 'C0 41 00 96',
   laserOffHex: 'C0 42 00 1E',
+  laserFabPos: { ...DEFAULT_LASER_FAB_POS },
+  customTextPresets: [...TEXT_PRESETS],
+  customSpacePresets: [...SPACE_PRESETS],
+  customLineLabelPresets: [...LINE_LABEL_PRESETS],
+  customStepPresets: [...DEFAULT_STEP_PRESETS],
 };
 
 export interface BleMeasurementEvent {
@@ -159,28 +211,6 @@ export interface BleLogEntry {
 }
 
 export type ToolMode = 'select' | 'line' | 'rect' | 'text';
-
-export const SPACE_PRESETS = [
-  '客厅电视墙',
-  '主卧衣柜',
-  '厨房橱柜',
-  '阳台柜',
-  '卫生间',
-  '玄关柜',
-  '次卧',
-  '餐厅酒柜',
-] as const;
-
-export const TEXT_PRESETS = [
-  '强电箱',
-  '弱电箱',
-  '插座',
-  '下水管',
-  '烟道',
-  '梁高',
-  '燃气表',
-  '空调孔',
-] as const;
 
 export function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
