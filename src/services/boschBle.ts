@@ -8,6 +8,10 @@ export const BOSCH_SERVICE_UUID = '02a6c0d0-0451-4000-b000-fb3210111989';
 export const BOSCH_CHAR_UUID = '02a6c0d1-0451-4000-b000-fb3210111989';
 export const DEFAULT_AUTO_SYNC_HEX = 'C0 55 02 01 00 1A';
 export const DEFAULT_REMOTE_TRIGGER_HEX = 'C0 40 00 EE';
+export const DEFAULT_LASER_ON_HEX = 'C0 41 00 96';
+export const DEFAULT_LASER_OFF_HEX = 'C0 42 00 1E';
+
+const LASER_ARMED_TIMEOUT_MS = 45000;
 
 const SIM_PRESETS_MM = [685, 920, 1250, 1580, 1872, 2140, 2410, 2840, 3260, 3895];
 const MAX_LOGS = 20;
@@ -45,6 +49,7 @@ export interface BoschBleSnapshot {
   deviceName: string;
   canReconnect: boolean;
   wasUnexpectedDisconnect: boolean;
+  laserArmed: boolean;
   lastHeartbeatAt: number | null;
   lastMeasurement: BleMeasurementEvent | null;
   reconnectAttempt: number;
@@ -66,6 +71,8 @@ export class BoschBleService {
   private deviceName = '';
   private manualDisconnect = false;
   private wasUnexpectedDisconnect = false;
+  private laserArmed = false;
+  private laserTimeoutTimer: number | null = null;
   private lastHeartbeatAt: number | null = null;
   private lastMeasurement: BleMeasurementEvent | null = null;
   private autoSyncHex = DEFAULT_AUTO_SYNC_HEX;
@@ -90,11 +97,23 @@ export class BoschBleService {
       deviceName: this.deviceName,
       canReconnect: Boolean(this.device),
       wasUnexpectedDisconnect: this.wasUnexpectedDisconnect,
+      laserArmed: this.laserArmed,
       lastHeartbeatAt: this.lastHeartbeatAt,
       lastMeasurement: this.lastMeasurement,
       reconnectAttempt: this.reconnectAttempt,
       logs: [...this.logs],
     };
+  }
+
+  private clearLaserArmed(emit = false): void {
+    if (this.laserTimeoutTimer !== null) {
+      window.clearTimeout(this.laserTimeoutTimer);
+      this.laserTimeoutTimer = null;
+    }
+    if (this.laserArmed) {
+      this.laserArmed = false;
+      if (emit) this.emitState();
+    }
   }
 
   subscribeState(cb: Listener): () => void {
@@ -301,6 +320,7 @@ export class BoschBleService {
 
   private handleDisconnect(): void {
     this.cleanupChar();
+    this.clearLaserArmed(false);
     this.connectionState = 'disconnected';
 
     if (this.manualDisconnect) {
@@ -385,8 +405,40 @@ export class BoschBleService {
     throw new Error('特征值不支持写入操作');
   }
 
+  async turnLaserOn(hexStr = DEFAULT_LASER_ON_HEX): Promise<void> {
+    await this.writeHex(hexStr, '开启激光瞄准');
+    this.clearLaserArmed(false);
+    this.laserArmed = true;
+    this.laserTimeoutTimer = window.setTimeout(() => {
+      this.laserTimeoutTimer = null;
+      if (this.laserArmed) {
+        this.laserArmed = false;
+        this.pushLog('SYS', '激光瞄准状态已自动超时复位');
+        this.emitState();
+      }
+    }, LASER_ARMED_TIMEOUT_MS);
+    this.emitState();
+  }
+
+  async turnLaserOff(hexStr = DEFAULT_LASER_OFF_HEX): Promise<void> {
+    try {
+      if (this.characteristic && this.connectionState === 'connected') {
+        await this.writeHex(hexStr, '关闭激光');
+      }
+    } catch (err) {
+      const error = err as Error;
+      this.pushLog('ERR', `关闭激光指令失败: ${error.message}`);
+    } finally {
+      this.clearLaserArmed(true);
+    }
+  }
+
   async triggerRemoteMeasure(hexStr = DEFAULT_REMOTE_TRIGGER_HEX): Promise<void> {
-    await this.writeHex(hexStr, '远程单次测距');
+    try {
+      await this.writeHex(hexStr, '远程单次测距');
+    } finally {
+      this.clearLaserArmed(true);
+    }
   }
 
   private handleNotification(event: Event): void {
@@ -455,6 +507,7 @@ export class BoschBleService {
   }
 
   private dispatchMeasurement(evt: BleMeasurementEvent): void {
+    this.clearLaserArmed(false);
     this.lastMeasurement = evt;
     this.pushLog(
       'RX',
@@ -462,6 +515,7 @@ export class BoschBleService {
       evt.rawHex
     );
     this.measurementListeners.forEach((cb) => cb(evt));
+    this.emitState();
   }
 
   /** 内置模拟器：发送模拟测距读数用于无真机调试 */

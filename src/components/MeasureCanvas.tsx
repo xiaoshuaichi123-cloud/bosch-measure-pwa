@@ -42,7 +42,10 @@ interface MeasureCanvasProps {
   bleConnected: boolean;
   bleCanReconnect: boolean;
   bleBusy: boolean;
+  laserArmed: boolean;
+  twoStepRemoteMeasure: boolean;
   onLaserMeasureAction: () => void;
+  onTurnLaserOff: () => void;
   onSelect: (id: string | null) => void;
   onToolChange: (tool: ToolMode) => void;
   onAnnotationsChange: (next: Annotation[], recordHistory: boolean) => void;
@@ -81,7 +84,10 @@ export function MeasureCanvas({
   bleConnected,
   bleCanReconnect,
   bleBusy,
+  laserArmed,
+  twoStepRemoteMeasure,
   onLaserMeasureAction,
+  onTurnLaserOff,
   onSelect,
   onToolChange,
   onAnnotationsChange,
@@ -976,44 +982,69 @@ export function MeasureCanvas({
         </div>
       )}
 
-      {/* 右下角常驻单手大号「激光测距」拇指操作按钮（阅读模式隐藏） */}
+      {/* 右下角常驻单手大号两步「开启激光 → 点击测距」拇指操作区（阅读模式隐藏） */}
       {!readOnly && (
-        <button
-          type="button"
-          disabled={bleBusy}
-          onClick={onLaserMeasureAction}
-          className={`absolute right-3 bottom-3 z-20 h-14 px-4 rounded-2xl border-2 font-extrabold text-sm flex items-center gap-2 shadow-2xl active:scale-95 transition-all ${
-            bleBusy
-              ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
-              : bleConnected
-              ? 'bg-emerald-500 border-emerald-300 text-[#052e16] shadow-[0_0_24px_rgba(34,197,94,0.45)]'
-              : bleCanReconnect
-              ? 'bg-amber-400 border-amber-200 text-[#1b1603] shadow-[0_0_18px_rgba(250,204,21,0.35)]'
-              : 'bg-[#111923]/92 border-emerald-500/70 text-emerald-300'
-          }`}
-        >
-          {bleBusy ? (
-            <>
-              <Loader2 className="w-5 h-5 animate-spin" />
-              <span>连接中...</span>
-            </>
-          ) : bleConnected ? (
-            <>
-              <Crosshair className="w-5 h-5 stroke-[2.5]" />
-              <span>激光测距</span>
-            </>
-          ) : bleCanReconnect ? (
-            <>
-              <RefreshCw className="w-5 h-5 stroke-[2.4]" />
-              <span>重连测距</span>
-            </>
-          ) : (
-            <>
-              <Bluetooth className="w-5 h-5" />
-              <span>连测距仪</span>
-            </>
+        <div className="absolute right-3 bottom-3 z-20 flex flex-col items-end gap-1.5">
+          {bleConnected && twoStepRemoteMeasure && laserArmed && (
+            <button
+              type="button"
+              onClick={onTurnLaserOff}
+              className="h-8 px-3 rounded-xl bg-black/80 border border-amber-300/60 text-amber-200 text-[11px] font-bold shadow-lg active:scale-95"
+            >
+              关激光
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            disabled={bleBusy}
+            onClick={onLaserMeasureAction}
+            className={`h-14 px-4 rounded-2xl border-2 font-extrabold text-sm flex items-center gap-2 shadow-2xl active:scale-95 transition-all ${
+              bleBusy
+                ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                : bleConnected
+                ? twoStepRemoteMeasure && laserArmed
+                  ? 'bg-amber-400 border-white text-[#1b1603] shadow-[0_0_26px_rgba(250,204,21,0.65)] animate-pulse'
+                  : 'bg-emerald-500 border-emerald-300 text-[#052e16] shadow-[0_0_24px_rgba(34,197,94,0.45)]'
+                : bleCanReconnect
+                ? 'bg-amber-400 border-amber-200 text-[#1b1603] shadow-[0_0_18px_rgba(250,204,21,0.35)]'
+                : 'bg-[#111923]/92 border-emerald-500/70 text-emerald-300'
+            }`}
+          >
+            {bleBusy ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>连接中...</span>
+              </>
+            ) : bleConnected ? (
+              twoStepRemoteMeasure && !laserArmed ? (
+                <>
+                  <Crosshair className="w-5 h-5 stroke-[2.5]" />
+                  <span>开启激光</span>
+                </>
+              ) : twoStepRemoteMeasure && laserArmed ? (
+                <>
+                  <Crosshair className="w-5 h-5 stroke-[2.8]" />
+                  <span>点击测距</span>
+                </>
+              ) : (
+                <>
+                  <Crosshair className="w-5 h-5 stroke-[2.5]" />
+                  <span>激光测距</span>
+                </>
+              )
+            ) : bleCanReconnect ? (
+              <>
+                <RefreshCw className="w-5 h-5 stroke-[2.4]" />
+                <span>重连测距</span>
+              </>
+            ) : (
+              <>
+                <Bluetooth className="w-5 h-5" />
+                <span>连测距仪</span>
+              </>
+            )}
+          </button>
+        </div>
       )}
     </div>
   );

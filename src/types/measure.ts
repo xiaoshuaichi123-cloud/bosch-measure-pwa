@@ -109,6 +109,12 @@ export interface AppSettings {
   keypadStepMm: number;
   /** 是否在顶栏显示模拟测试按钮（默认关闭，避免与真实远程测距混淆） */
   showSimButtonInBar: boolean;
+  /** 两步远程激光测距：第一下开激光瞄准，第二下测量数值 */
+  twoStepRemoteMeasure: boolean;
+  /** 开激光 HEX 指令（默认 C0 41 00 96） */
+  laserOnHex: string;
+  /** 关激光 HEX 指令（默认 C0 42 00 1E） */
+  laserOffHex: string;
   /** 上次全量备份时间戳 */
   lastBackupAt?: number;
 }
@@ -126,6 +132,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hideUnitMm: true,
   keypadStepMm: 10,
   showSimButtonInBar: false,
+  twoStepRemoteMeasure: true,
+  laserOnHex: 'C0 41 00 96',
+  laserOffHex: 'C0 42 00 1E',
 };
 
 export interface BleMeasurementEvent {

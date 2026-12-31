@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_AUTO_SYNC_HEX,
+  DEFAULT_LASER_OFF_HEX,
+  DEFAULT_LASER_ON_HEX,
   DEFAULT_REMOTE_TRIGGER_HEX,
   type BoschBleSnapshot,
 } from '../services/boschBle';
@@ -198,6 +200,12 @@ export function SettingsModal({
           {/* 现场操作偏好 */}
           <section className="divide-y divide-canvas-border/60 pt-2 border-t border-canvas-border">
             {toggleRow(
+              '两步远程激光测距（推荐）',
+              '按第 1 下开启激光瞄准指示位置，按第 2 下触发测量并填入数值（符合 GLM 50-27 CG 实机逻辑）',
+              settings.twoStepRemoteMeasure,
+              (v) => onUpdateSettings({ twoStepRemoteMeasure: v })
+            )}
+            {toggleRow(
               '隐藏数字后的 mm 单位',
               '开启后标注仅显示纯数字更清爽，画板左下角与导出图右下角统一注明「单位: mm」',
               settings.hideUnitMm,
@@ -276,6 +284,32 @@ export function SettingsModal({
           {/* 自定义 HEX 协议指令 */}
           <section className="space-y-2.5 pt-3 border-t border-canvas-border">
             <h4 className="text-xs font-bold text-slate-300">固件自定义指令 (HEX)</h4>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                开激光指令（默认 {DEFAULT_LASER_ON_HEX}）
+              </label>
+              <input
+                type="text"
+                value={settings.laserOnHex}
+                onChange={(e) =>
+                  onUpdateSettings({ laserOnHex: e.target.value.toUpperCase() })
+                }
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs text-amber-300 uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                关激光指令（默认 {DEFAULT_LASER_OFF_HEX}）
+              </label>
+              <input
+                type="text"
+                value={settings.laserOffHex}
+                onChange={(e) =>
+                  onUpdateSettings({ laserOffHex: e.target.value.toUpperCase() })
+                }
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs text-slate-300 uppercase"
+              />
+            </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
                 远程单次测距触发指令（默认 {DEFAULT_REMOTE_TRIGGER_HEX}）

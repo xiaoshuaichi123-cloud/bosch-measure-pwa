@@ -22,7 +22,7 @@ import {
   exportSinglePhoto,
   type ExportProgress,
 } from './services/exporter';
-import { WakeLockController, triggerFeedback } from './services/feedback';
+import { WakeLockController, triggerFeedback, vibrateMeasure } from './services/feedback';
 import {
   addPhoto,
   createProject,
@@ -421,12 +421,31 @@ export function App() {
 
   const handleLaserMeasureAction = () => {
     if (ble.connectionState === 'connected') {
+      if (settings.twoStepRemoteMeasure && !ble.laserArmed) {
+        void boschBle
+          .turnLaserOn(settings.laserOnHex)
+          .then(() => {
+            if (settings.vibrateEnabled) vibrateMeasure(30);
+            showToast('激光已开启，瞄准后请再按一次测距', 2200);
+          })
+          .catch((err) => {
+            const error = err as Error;
+            showToast(`开激光失败：${error.message}`);
+          });
+        return;
+      }
       void handleTriggerMeasure();
     } else if (ble.canReconnect) {
       void handleReconnect();
     } else {
       void handleConnect(false);
     }
+  };
+
+  const handleTurnLaserOff = () => {
+    void boschBle.turnLaserOff(settings.laserOffHex).then(() => {
+      showToast('已关闭激光');
+    });
   };
 
   const handleLockedBlocked = useCallback(
@@ -867,7 +886,10 @@ export function App() {
               ble.connectionState === 'connecting' ||
               ble.connectionState === 'reconnecting'
             }
+            laserArmed={ble.laserArmed}
+            twoStepRemoteMeasure={settings.twoStepRemoteMeasure}
             onLaserMeasureAction={handleLaserMeasureAction}
+            onTurnLaserOff={handleTurnLaserOff}
             onSelect={setSelectedId}
             onToolChange={setTool}
             onAnnotationsChange={applyAnnotations}
