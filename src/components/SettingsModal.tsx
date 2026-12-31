@@ -427,12 +427,12 @@ export function SettingsModal({
               防返工校验与纯数字语音
             </h4>
 
-            <div className="rounded-xl bg-[#0b1017] border border-canvas-border p-2.5 space-y-2">
+            <div className="rounded-xl bg-[#0b1017] border border-canvas-border p-2.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold text-slate-100">纯逐位数字语音播报</div>
                   <div className="text-[11px] text-slate-400">
-                    仅读「二 三 五 零」，不播千百十和毫米单位，盲测防打偏
+                    离线真人普通话单字（Xiaoxiao），逐位清晰不吞音，不播千百十与单位
                   </div>
                 </div>
                 <input
@@ -442,14 +442,49 @@ export function SettingsModal({
                   className="w-5 h-5 accent-emerald-500 shrink-0"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => speakMeasureDigits(2350)}
-                className="h-8 px-3 rounded-lg bg-emerald-500/15 border border-emerald-500/45 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 active:scale-95"
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                试听「2350」
-              </button>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 shrink-0 mr-1">语速</span>
+                {(
+                  [
+                    { key: 'slow', label: '慢速' },
+                    { key: 'normal', label: '适中(推荐)' },
+                    { key: 'fast', label: '较快' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => onUpdateSettings({ voiceRate: item.key })}
+                    className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold active:scale-95 ${
+                      settings.voiceRate === item.key
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                        : 'bg-canvas-elevated border-canvas-border text-slate-300'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => speakMeasureDigits(2350, settings.voiceRate)}
+                  className="h-8 px-3 rounded-lg bg-emerald-500/15 border border-emerald-500/45 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 active:scale-95"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  试听「2350」
+                </button>
+                <button
+                  type="button"
+                  onClick={() => speakMeasureDigits(1289, settings.voiceRate)}
+                  className="h-8 px-3 rounded-lg bg-sky-500/15 border border-sky-400/45 text-sky-200 text-[11px] font-bold inline-flex items-center gap-1.5 active:scale-95"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  试听「1289」
+                </button>
+              </div>
             </div>
 
             <div className="rounded-xl bg-[#0b1017] border border-canvas-border p-2.5 space-y-2">

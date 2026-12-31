@@ -870,6 +870,7 @@ export function MeasureCanvas({
           if (target.locked) {
             onLockedBlocked('编辑数值');
           } else {
+            e.preventDefault();
             onEditLineValue(target);
           }
         }
@@ -888,6 +889,7 @@ export function MeasureCanvas({
       if (tool === 'text') {
         const norm = screenToImageNorm(sx, sy);
         if (norm.x >= -0.05 && norm.x <= 1.05 && norm.y >= -0.05 && norm.y <= 1.05) {
+          e.preventDefault();
           onRequestNewText({ x: clamp01(norm.x), y: clamp01(norm.y) });
           return;
         }

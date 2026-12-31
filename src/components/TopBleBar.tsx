@@ -121,10 +121,11 @@ export function TopBleBar({
             <button
               type="button"
               onClick={onBack}
-              className="w-9 h-9 rounded-lg bg-canvas-elevated border border-canvas-border flex items-center justify-center text-slate-200 shrink-0 active:scale-95"
-              aria-label="返回"
+              className="h-9 px-3 rounded-xl bg-sky-400/25 border border-sky-300/75 text-white text-xs font-extrabold flex items-center gap-0.5 shrink-0 shadow-sm active:scale-95"
+              aria-label="返回上一级"
             >
-              <ChevronLeft className="w-5 h-5" />
+              <ChevronLeft className="w-5 h-5 stroke-[2.6] -ml-1" />
+              <span>返回</span>
             </button>
           ) : (
             <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center shrink-0">
@@ -202,10 +203,11 @@ export function TopBleBar({
           <button
             type="button"
             onClick={onBack}
-            className="w-8 h-8 rounded-lg bg-canvas-elevated border border-canvas-border flex items-center justify-center text-slate-200 shrink-0 active:scale-95"
-            aria-label="返回"
+            className="h-9 px-2.5 rounded-xl bg-sky-500/20 border border-sky-400/70 text-sky-100 text-xs font-extrabold flex items-center gap-0.5 shrink-0 shadow-sm active:scale-95"
+            aria-label="返回上一级"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-5 h-5 stroke-[2.6] -ml-1" />
+            <span>返回</span>
           </button>
         ) : (
           <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">

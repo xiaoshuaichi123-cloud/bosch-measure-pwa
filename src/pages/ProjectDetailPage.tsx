@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   ChevronDown,
@@ -31,6 +31,7 @@ interface ProjectDetailPageProps {
   onDeletePhoto: (photo: PhotoItem) => void;
   onExportZip: () => void;
   onShareSingle: (photo: PhotoItem) => void;
+  onBackToProjects?: () => void;
 }
 
 function formatDateTimeShort(ts: number): string {
@@ -75,11 +76,52 @@ export function ProjectDetailPage({
   onDeletePhoto,
   onExportZip,
   onShareSingle,
+  onBackToProjects,
 }: ProjectDetailPageProps) {
   const [renamingPhoto, setRenamingPhoto] = useState<PhotoItem | null>(null);
   const [nameInput, setNameInput] = useState('');
   const [showPresets, setShowPresets] = useState(false);
+  const [swipeHint, setSwipeHint] = useState<'left' | 'right' | null>(null);
+  const swipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
   const vp = useVisualViewport(Boolean(!readOnly && renamingPhoto));
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (!onBackToProjects || renamingPhoto || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    swipeRef.current = { x: t.clientX, y: t.clientY, active: true };
+    setSwipeHint(null);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    const start = swipeRef.current;
+    if (!start || !start.active || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx)) {
+      start.active = false;
+      setSwipeHint(null);
+      return;
+    }
+    if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      setSwipeHint(dx > 0 ? 'right' : 'left');
+    } else {
+      setSwipeHint(null);
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = swipeRef.current;
+    swipeRef.current = null;
+    setSwipeHint(null);
+    if (!start || !start.active || !onBackToProjects || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      onBackToProjects();
+    }
+  };
 
   const openRename = (photo: PhotoItem) => {
     setRenamingPhoto(photo);
@@ -95,7 +137,25 @@ export function ProjectDetailPage({
   };
 
   return (
-    <main className="flex-1 overflow-y-auto px-3 py-3 safe-bottom">
+    <main
+      className="relative flex-1 overflow-y-auto px-3 py-3 safe-bottom"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        swipeRef.current = null;
+        setSwipeHint(null);
+      }}
+    >
+      {swipeHint && (
+        <div
+          className={`pointer-events-none fixed top-1/2 -translate-y-1/2 z-40 px-3 py-2 rounded-full bg-sky-500/90 border border-sky-200/80 text-[#082f49] text-xs font-extrabold shadow-2xl ${
+            swipeHint === 'right' ? 'left-3' : 'right-3'
+          }`}
+        >
+          {swipeHint === 'right' ? '← 松手返回项目列表' : '松手返回项目列表 →'}
+        </div>
+      )}
       <div className="max-w-2xl mx-auto space-y-3">
         {/* 项目概览与一键导出 */}
         <div className="rounded-2xl bg-canvas-surface border border-canvas-border p-3.5 flex items-center justify-between gap-3">

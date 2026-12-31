@@ -114,6 +114,10 @@ export function loadSettings(): AppSettings {
         parsed.includeDesktopPackageInZip === false ? false : true,
       voiceEnabled:
         parsed.voiceEnabled === false ? false : true,
+      voiceRate:
+        parsed.voiceRate === 'slow' || parsed.voiceRate === 'fast'
+          ? parsed.voiceRate
+          : 'normal',
       clearanceToleranceMm:
         typeof parsed.clearanceToleranceMm === 'number' &&
         Number.isFinite(parsed.clearanceToleranceMm) &&

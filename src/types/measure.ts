@@ -181,6 +181,8 @@ export interface AppSettings {
   includeDesktopPackageInZip: boolean;
   /** 是否开启纯逐位数字中文语音播报（如 2350 -> 二 三 五 零） */
   voiceEnabled: boolean;
+  /** 纯数字语音播报语速档位（默认 normal 适中清晰） */
+  voiceRate: 'slow' | 'normal' | 'fast';
   /** 三段净空校验默认超差预警阈值 (mm，默认 10mm) */
   clearanceToleranceMm: number;
   /** 收到 C0 55 10 0A Min/Max 连续帧时是否默认取最小值作为主读数 */
@@ -257,6 +259,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customStepPresets: [...DEFAULT_STEP_PRESETS],
   includeDesktopPackageInZip: true,
   voiceEnabled: true,
+  voiceRate: 'normal',
   clearanceToleranceMm: 10,
   preferMinOnMinMaxFrame: true,
   customChecklistTemplates: {},

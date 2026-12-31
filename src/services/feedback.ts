@@ -40,9 +40,24 @@ export function playMeasureBeep(freq = 1320, durationMs = 75): void {
 }
 
 const DIGIT_SPEECH_MAP = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'] as const;
+const DIGIT_AUDIO_EXT = 'mp3';
 let voiceTimer: number | null = null;
+let digitBuffers: Array<AudioBuffer | null> = new Array(10).fill(null);
+let digitLoadPromise: Promise<void> | null = null;
+let activeVoiceSources: AudioBufferSourceNode[] = [];
 
-/** 将毫米整数转为纯逐位数字读法（如 2350 -> "二 三 五 零"，不播千百十与单位） */
+export type VoiceRateMode = 'slow' | 'normal' | 'fast';
+
+const VOICE_RATE_CONFIG: Record<
+  VoiceRateMode,
+  { playbackRate: number; gapSec: number; synthRate: number }
+> = {
+  slow: { playbackRate: 0.86, gapSec: 0.13, synthRate: 0.78 },
+  normal: { playbackRate: 0.96, gapSec: 0.095, synthRate: 0.88 },
+  fast: { playbackRate: 1.08, gapSec: 0.065, synthRate: 1.0 },
+};
+
+/** 将毫米整数转为纯逐位数字读法（如 2350 -> "二、三、五、零"，顿号产生真实停顿） */
 export function formatDigitsForSpeech(mm: number): string {
   const clean = String(Math.max(0, Math.round(mm)));
   return clean
@@ -51,7 +66,97 @@ export function formatDigitsForSpeech(mm: number): string {
       const idx = Number(ch);
       return Number.isInteger(idx) && idx >= 0 && idx <= 9 ? DIGIT_SPEECH_MAP[idx] : ch;
     })
-    .join(' ');
+    .join('、');
+}
+
+/** 在内存中精准裁切单字 AudioBuffer 首尾静音（保留 12ms 前缓冲、24ms 后缓冲与微淡入淡出） */
+function trimAudioBufferSilence(ctx: AudioContext, buf: AudioBuffer): AudioBuffer {
+  const ch0 = buf.getChannelData(0);
+  const len = ch0.length;
+  const sr = buf.sampleRate;
+  if (len < 16) return buf;
+
+  let peak = 0;
+  for (let i = 0; i < len; i++) {
+    const a = Math.abs(ch0[i]);
+    if (a > peak) peak = a;
+  }
+  if (peak < 1e-4) return buf;
+
+  const thresh = Math.max(0.008, peak * 0.025);
+  let start = 0;
+  for (let i = 0; i < len; i++) {
+    if (Math.abs(ch0[i]) >= thresh) {
+      start = i;
+      break;
+    }
+  }
+  let end = len - 1;
+  for (let i = len - 1; i >= start; i--) {
+    if (Math.abs(ch0[i]) >= thresh) {
+      end = i;
+      break;
+    }
+  }
+
+  const padLead = Math.floor(sr * 0.012);
+  const padTrail = Math.floor(sr * 0.024);
+  const s = Math.max(0, start - padLead);
+  const e = Math.min(len, end + padTrail);
+  const outLen = Math.max(1, e - s);
+
+  const out = ctx.createBuffer(buf.numberOfChannels, outLen, sr);
+  const targetAmp = 0.85; // 约 -1.4 dBFS 统一音量
+  const gain = targetAmp / peak;
+  const fadeN = Math.min(Math.floor(sr * 0.004), Math.floor(outLen / 6));
+
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const src = buf.getChannelData(c);
+    const dst = out.getChannelData(c);
+    for (let i = 0; i < outLen; i++) {
+      let v = src[s + i] * gain;
+      if (i < fadeN) v *= i / Math.max(1, fadeN);
+      else if (i >= outLen - fadeN) v *= (outLen - 1 - i) / Math.max(1, fadeN);
+      dst[i] = Math.max(-0.99, Math.min(0.99, v));
+    }
+  }
+  return out;
+}
+
+/** 预加载并缓存离线 0~9 真人普通话单字 AudioBuffer */
+async function ensureDigitBuffersLoaded(): Promise<boolean> {
+  if (digitBuffers.every(Boolean)) return true;
+  if (digitLoadPromise) {
+    await digitLoadPromise;
+    return digitBuffers.every(Boolean);
+  }
+  const ctx = getAudioContext();
+  if (!ctx) return false;
+
+  const baseUrl = import.meta.env.BASE_URL || './';
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+
+  digitLoadPromise = (async () => {
+    await Promise.all(
+      Array.from({ length: 10 }, async (_, idx) => {
+        if (digitBuffers[idx]) return;
+        try {
+          const resp = await fetch(`${normalizedBase}audio/digits/${idx}.${DIGIT_AUDIO_EXT}`);
+          if (!resp.ok) return;
+          const ab = await resp.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(ab.slice(0));
+          digitBuffers[idx] = trimAudioBufferSilence(ctx, decoded);
+        } catch {
+          // 单字加载失败时保留 null，整体降级 speechSynthesis
+        }
+      })
+    );
+  })().finally(() => {
+    digitLoadPromise = null;
+  });
+
+  await digitLoadPromise;
+  return digitBuffers.every(Boolean);
 }
 
 function getZhVoice(): SpeechSynthesisVoice | null {
@@ -64,12 +169,21 @@ function getZhVoice(): SpeechSynthesisVoice | null {
   );
 }
 
-/** 停止当前语音播报 */
+/** 停止当前语音播报（立刻打断活动 AudioBufferSource 与 TTS） */
 export function stopSpeech(): void {
   if (voiceTimer !== null) {
     window.clearTimeout(voiceTimer);
     voiceTimer = null;
   }
+  for (const src of activeVoiceSources) {
+    try {
+      src.stop();
+      src.disconnect();
+    } catch {
+      // 忽略已结束节点
+    }
+  }
+  activeVoiceSources = [];
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -79,13 +193,14 @@ export function stopSpeech(): void {
   }
 }
 
-/** 在用户手势内预热音频与语音引擎，降低首次播报延迟 */
+/** 在用户手势内预热音频、离线数字包与语音引擎，彻底消除冷启动吞首字 */
 export function primeSpeechSynthesis(): void {
   try {
     const ctx = getAudioContext();
     if (ctx && ctx.state === 'suspended') {
       void ctx.resume();
     }
+    void ensureDigitBuffersLoaded();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.getVoices?.();
     }
@@ -94,26 +209,94 @@ export function primeSpeechSynthesis(): void {
   }
 }
 
-/** 纯逐位数字中文播报（不带千/百/十与毫米单位） */
-export function speakMeasureDigits(mm: number, rate = 1.15): void {
+/** 使用系统 TTS 兜底播报（顿号分隔 + 延迟 70ms 防吞首字） */
+function fallbackSpeakWithSynthesis(mm: number, rateMode: VoiceRateMode): void {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (!Number.isFinite(mm)) return;
     const synth = window.speechSynthesis;
     synth.cancel();
-    const utter = new SpeechSynthesisUtterance(formatDigitsForSpeech(mm));
-    utter.lang = 'zh-CN';
-    utter.rate = rate;
-    utter.pitch = 1;
-    utter.volume = 1;
-    const zhVoice = getZhVoice();
-    if (zhVoice) {
-      utter.voice = zhVoice;
-    }
-    synth.speak(utter);
+    const cfg = VOICE_RATE_CONFIG[rateMode] ?? VOICE_RATE_CONFIG.normal;
+    voiceTimer = window.setTimeout(() => {
+      voiceTimer = null;
+      const utter = new SpeechSynthesisUtterance(formatDigitsForSpeech(mm));
+      utter.lang = 'zh-CN';
+      utter.rate = cfg.synthRate;
+      utter.pitch = 1;
+      utter.volume = 1;
+      const zhVoice = getZhVoice();
+      if (zhVoice) {
+        utter.voice = zhVoice;
+      }
+      synth.speak(utter);
+    }, 70);
   } catch {
     // 忽略受限环境语音错误
   }
+}
+
+/** 纯逐位数字清晰播报（优先使用离线 Xiaoxiao 真人单字 AudioBuffer，精准不漏位不吞音） */
+export function speakMeasureDigits(
+  mm: number,
+  rateMode: VoiceRateMode = 'normal',
+  startDelaySec = 0.03
+): void {
+  if (!Number.isFinite(mm)) return;
+  stopSpeech();
+
+  const digits = String(Math.max(0, Math.round(mm)))
+    .split('')
+    .map((ch) => Number(ch))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 9);
+  if (digits.length === 0) return;
+
+  const cfg = VOICE_RATE_CONFIG[rateMode] ?? VOICE_RATE_CONFIG.normal;
+
+  const scheduleFromBuffers = () => {
+    const ctx = getAudioContext();
+    if (!ctx) {
+      fallbackSpeakWithSynthesis(mm, rateMode);
+      return;
+    }
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    let cursor = ctx.currentTime + Math.max(0.02, startDelaySec);
+    const created: AudioBufferSourceNode[] = [];
+    for (const d of digits) {
+      const buf = digitBuffers[d];
+      if (!buf) {
+        fallbackSpeakWithSynthesis(mm, rateMode);
+        return;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = cfg.playbackRate;
+      src.connect(ctx.destination);
+      src.start(cursor);
+      created.push(src);
+      cursor += buf.duration / cfg.playbackRate + cfg.gapSec;
+    }
+    activeVoiceSources = created;
+    const last = created[created.length - 1];
+    last.onended = () => {
+      if (activeVoiceSources === created) {
+        activeVoiceSources = [];
+      }
+    };
+  };
+
+  if (digitBuffers.every(Boolean)) {
+    scheduleFromBuffers();
+    return;
+  }
+
+  void ensureDigitBuffersLoaded().then((ok) => {
+    if (ok) {
+      scheduleFromBuffers();
+    } else {
+      fallbackSpeakWithSynthesis(mm, rateMode);
+    }
+  });
 }
 
 /** 超差预警双短高音“滴滴” */
@@ -148,7 +331,7 @@ export function vibrateAlert(): void {
 
 /** 按用户设置触发声光/震动/纯数字语音反馈 */
 export function triggerFeedback(
-  settings: Pick<AppSettings, 'soundEnabled' | 'vibrateEnabled' | 'voiceEnabled'>,
+  settings: Pick<AppSettings, 'soundEnabled' | 'vibrateEnabled' | 'voiceEnabled' | 'voiceRate'>,
   mm?: number,
   options?: { alert?: boolean }
 ): void {
@@ -164,16 +347,8 @@ export function triggerFeedback(
   }
 
   if (typeof mm === 'number' && Number.isFinite(mm) && settings.voiceEnabled) {
-    stopSpeech();
-    const delayMs = settings.soundEnabled ? (isAlert ? 185 : 95) : 0;
-    if (delayMs > 0) {
-      voiceTimer = window.setTimeout(() => {
-        voiceTimer = null;
-        speakMeasureDigits(mm);
-      }, delayMs);
-    } else {
-      speakMeasureDigits(mm);
-    }
+    const startDelaySec = settings.soundEnabled ? (isAlert ? 0.21 : 0.115) : 0.03;
+    speakMeasureDigits(mm, settings.voiceRate ?? 'normal', startDelaySec);
   }
 }
 

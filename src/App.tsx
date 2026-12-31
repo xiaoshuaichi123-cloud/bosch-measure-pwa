@@ -135,6 +135,12 @@ export function App() {
     selectedId,
     activeTriSlot,
     settings,
+    cameraOpen,
+    checklistOpen,
+    keypadTarget,
+    textModal,
+    settingsOpen,
+    dataSafetyModal,
     lastAnnotationTs: 0,
   });
   latestRef.current.view = view;
@@ -145,6 +151,15 @@ export function App() {
   latestRef.current.selectedId = selectedId;
   latestRef.current.activeTriSlot = activeTriSlot;
   latestRef.current.settings = settings;
+  latestRef.current.cameraOpen = cameraOpen;
+  latestRef.current.checklistOpen = checklistOpen;
+  latestRef.current.keypadTarget = keypadTarget;
+  latestRef.current.textModal = textModal;
+  latestRef.current.settingsOpen = settingsOpen;
+  latestRef.current.dataSafetyModal = dataSafetyModal;
+
+  const exitConfirmAtRef = useRef(0);
+  const allowNextPopRef = useRef(false);
 
   const wakeLockRef = useRef<WakeLockController | null>(null);
 
@@ -996,6 +1011,101 @@ export function App() {
     }
   };
 
+  // 全局 History 哨兵守卫：全面接管手机左右边缘滑动返回手势与系统返回键，优先逐层返回而非直接退出
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.pushState) return;
+    if (!window.history.state || !window.history.state.boschGuard) {
+      window.history.replaceState({ boschGuard: 'base' }, '');
+      window.history.pushState({ boschGuard: 'active' }, '');
+    }
+
+    const pushSentinel = () => {
+      window.history.pushState({ boschGuard: 'active' }, '');
+    };
+
+    const onPopState = () => {
+      if (allowNextPopRef.current) {
+        allowNextPopRef.current = false;
+        return;
+      }
+      const cur = latestRef.current;
+
+      // 1. 最上层弹窗优先关闭
+      if (cur.cameraOpen) {
+        setCameraOpen(false);
+        pushSentinel();
+        return;
+      }
+      if (cur.keypadTarget) {
+        setKeypadTarget(null);
+        pushSentinel();
+        return;
+      }
+      if (cur.textModal) {
+        setTextModal(null);
+        pushSentinel();
+        return;
+      }
+      if (cur.checklistOpen) {
+        setChecklistOpen(false);
+        pushSentinel();
+        return;
+      }
+      if (cur.settingsOpen) {
+        if (!cur.settings.calibrationLocked) {
+          handleUpdateSettings({ calibrationLocked: true });
+        }
+        setSettingsOpen(false);
+        pushSentinel();
+        return;
+      }
+      if (cur.dataSafetyModal) {
+        setDataSafetyModal(null);
+        pushSentinel();
+        return;
+      }
+
+      // 2. 页面层级逐级返回
+      if (cur.view === 'canvas') {
+        setView('detail');
+        setActivePhoto(null);
+        setActivePhotoBlob(null);
+        setSelectedId(null);
+        if (cur.activeProject) void refreshPhotos(cur.activeProject.id);
+        pushSentinel();
+        return;
+      }
+      if (cur.view === 'detail') {
+        setView('projects');
+        setActiveProject(null);
+        void refreshProjects();
+        pushSentinel();
+        return;
+      }
+
+      // 3. 首页：阅读模式先退出阅读，否则 2 秒内连续滑动两次才放行退出
+      if (cur.readOnly) {
+        setReadOnly(false);
+        showToast('已退出阅读模式，恢复编辑功能');
+        pushSentinel();
+        return;
+      }
+
+      const now = Date.now();
+      if (now - exitConfirmAtRef.current < 2000) {
+        allowNextPopRef.current = true;
+        window.history.back();
+        return;
+      }
+      exitConfirmAtRef.current = now;
+      showToast('再滑一次退出软件', 2000);
+      pushSentinel();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [refreshPhotos, refreshProjects, showToast]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const selectedAnn = annotations.find((a) => a.id === selectedId) ?? null;
   const activePhotoIndex = activePhoto
     ? photos.findIndex((p) => p.id === activePhoto.id)
@@ -1138,6 +1248,7 @@ export function App() {
           onDeletePhoto={(photo) => void handleDeletePhoto(photo)}
           onExportZip={() => void handleExportProjectZip(activeProject)}
           onShareSingle={(photo) => void handleShareSingle(activeProject, photo)}
+          onBackToProjects={handleBack}
         />
       )}
 

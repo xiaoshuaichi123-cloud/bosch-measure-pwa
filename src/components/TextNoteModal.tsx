@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Plus, X } from 'lucide-react';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 
@@ -26,6 +26,15 @@ export function TextNoteModal({
   const [value, setValue] = useState(initialText);
   const [showPresets, setShowPresets] = useState(false);
   const vp = useVisualViewport(open);
+  const openedAtRef = useRef(0);
+  const backdropDownRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (open) {
+      openedAtRef.current = performance.now();
+      backdropDownRef.current = false;
+    }
+  }, [open]);
 
   useEffect(() => {
     if (open) {
@@ -44,7 +53,16 @@ export function TextNoteModal({
     <div
       className="fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center p-3 sm:items-center sm:p-4 overflow-y-auto"
       style={{ top: vp.offsetTop, height: vp.height }}
-      onClick={onClose}
+      onPointerDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (!backdropDownRef.current) return;
+        if (performance.now() - openedAtRef.current < 380) return;
+        backdropDownRef.current = false;
+        onClose();
+      }}
     >
       <div
         className="w-full sm:max-w-sm bg-[#111720] border border-canvas-border rounded-2xl p-3.5 shadow-2xl space-y-2.5 max-h-full overflow-y-auto"
