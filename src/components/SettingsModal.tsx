@@ -4,18 +4,22 @@ import {
   BluetoothOff,
   ChevronDown,
   ChevronUp,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trash2,
+  Unlock,
   X,
   Zap,
 } from 'lucide-react';
 import {
   DEFAULT_AUTO_SYNC_HEX,
+  DEFAULT_BODY_OFFSET_MM,
   DEFAULT_LASER_OFF_HEX,
   DEFAULT_LASER_ON_HEX,
+  DEFAULT_REMOTE_SYNC_HEX,
   DEFAULT_REMOTE_TRIGGER_HEX,
   type BoschBleSnapshot,
 } from '../services/boschBle';
@@ -37,6 +41,7 @@ interface SettingsModalProps {
   onConnect: (acceptAll: boolean) => void;
   onReconnect: () => void;
   onDisconnect: () => void;
+  onForgetDevice: () => void;
   onSimulate: (customMm?: number) => void;
   onClearBleLogs: () => void;
   onOpenDataSafety: () => void;
@@ -52,6 +57,7 @@ export function SettingsModal({
   onConnect,
   onReconnect,
   onDisconnect,
+  onForgetDevice,
   onSimulate,
   onClearBleLogs,
   onOpenDataSafety,
@@ -223,6 +229,143 @@ export function SettingsModal({
                 断开连接
               </button>
             </div>
+            {ble.rememberedDevice && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0b1017] border border-canvas-border text-[11px]">
+                <span className="text-slate-300 truncate">
+                  已记住设备：<strong className="text-emerald-300">{ble.rememberedDevice.name}</strong>（下次自动连接）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm('清除后下次启动将不再自动连接该测距仪，确定清除吗？')) {
+                      onForgetDevice();
+                    }
+                  }}
+                  className="text-rose-300 font-bold shrink-0"
+                >
+                  清除
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* 设备校准（加锁保护，防止误改） */}
+          <section className="pt-3 border-t border-canvas-border space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                  {settings.calibrationLocked ? (
+                    <Lock className="w-3.5 h-3.5" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  设备校准（固定偏移补偿）
+                </h4>
+                <p className="text-[10px] text-slate-400 mt-0.5">
+                  每次测距读数自动叠加该偏移值（mm），关闭设置弹窗后自动重新加锁
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (settings.calibrationLocked) {
+                    if (window.confirm('解锁后可修改全局测距校准偏移量，确定解锁吗？')) {
+                      onUpdateSettings({ calibrationLocked: false });
+                    }
+                  } else {
+                    onUpdateSettings({ calibrationLocked: true });
+                  }
+                }}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-extrabold shrink-0 flex items-center gap-1 active:scale-95 ${
+                  settings.calibrationLocked
+                    ? 'bg-amber-400/20 border-amber-400/60 text-amber-200'
+                    : 'bg-emerald-500 border-emerald-300 text-[#052e16]'
+                }`}
+              >
+                {settings.calibrationLocked ? (
+                  <>
+                    <Unlock className="w-3 h-3" />
+                    解锁校准
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3 h-3" />
+                    锁定保存
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div
+              className={`rounded-xl bg-[#0b1017] border p-2.5 space-y-2 transition-opacity ${
+                settings.calibrationLocked
+                  ? 'border-canvas-border opacity-60'
+                  : 'border-emerald-500/55 opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-400">当前固定校准偏移</span>
+                <span className="font-mono text-base font-extrabold text-amber-200">
+                  {settings.calibrationOffsetMm > 0
+                    ? `+${settings.calibrationOffsetMm}`
+                    : settings.calibrationOffsetMm}{' '}
+                  mm
+                </span>
+              </div>
+              <div className="grid grid-cols-[1fr_1fr_76px_1fr_1fr_auto] gap-1">
+                {[-5, -1].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    disabled={settings.calibrationLocked}
+                    onClick={() =>
+                      onUpdateSettings({
+                        calibrationOffsetMm: settings.calibrationOffsetMm + d,
+                      })
+                    }
+                    className="h-9 rounded-lg bg-canvas-elevated border border-canvas-border font-mono text-xs font-bold text-amber-200 disabled:cursor-not-allowed"
+                  >
+                    {d}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  disabled={settings.calibrationLocked}
+                  value={settings.calibrationOffsetMm}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    onUpdateSettings({
+                      calibrationOffsetMm: Number.isFinite(v) ? v : 0,
+                    });
+                  }}
+                  className="h-9 px-1 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs font-bold text-center text-white disabled:cursor-not-allowed"
+                />
+                {[1, 5].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    disabled={settings.calibrationLocked}
+                    onClick={() =>
+                      onUpdateSettings({
+                        calibrationOffsetMm: settings.calibrationOffsetMm + d,
+                      })
+                    }
+                    className="h-9 rounded-lg bg-canvas-elevated border border-canvas-border font-mono text-xs font-bold text-emerald-300 disabled:cursor-not-allowed"
+                  >
+                    +{d}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={settings.calibrationLocked}
+                  onClick={() => onUpdateSettings({ calibrationOffsetMm: 0 })}
+                  className="h-9 px-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[10px] font-bold text-rose-300 disabled:cursor-not-allowed"
+                >
+                  归零
+                </button>
+              </div>
+            </div>
           </section>
 
           {/* 模拟测距测试 */}
@@ -265,6 +408,12 @@ export function SettingsModal({
 
           {/* 现场操作偏好 */}
           <section className="divide-y divide-canvas-border/60 pt-2 border-t border-canvas-border">
+            {toggleRow(
+              '水平/垂直吸附辅助线',
+              '默认关闭以方便精细自由标注；开启后画线接近水平/垂直 ±8° 会显示辅助虚线并自动拉直',
+              settings.enableSnapGuide,
+              (v) => onUpdateSettings({ enableSnapGuide: v, snapAngleDeg: v ? 8 : 0 })
+            )}
             {toggleRow(
               '两步远程激光测距（推荐）',
               '按第 1 下开启激光瞄准指示位置，按第 2 下触发测量并填入数值（符合 GLM 50-27 CG 实机逻辑）',
@@ -619,12 +768,66 @@ export function SettingsModal({
             </button>
           </section>
 
-          {/* 自定义 HEX 协议指令 */}
+          {/* 远程触发模式与固件自定义 HEX 协议指令 */}
           <section className="space-y-2.5 pt-3 border-t border-canvas-border">
-            <h4 className="text-xs font-bold text-slate-300">固件自定义指令 (HEX)</h4>
+            <h4 className="text-xs font-bold text-slate-300">远程测距模式与固件指令</h4>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                开激光指令（默认 {DEFAULT_LASER_ON_HEX}）
+                远程测量触发方式
+              </label>
+              <select
+                value={settings.remoteMode}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    remoteMode:
+                      e.target.value === 'raw-legacy' ? 'raw-legacy' : 'sync-button',
+                  })
+                }
+                className="w-full h-10 px-2.5 rounded-lg bg-canvas-bg border border-emerald-500/45 text-xs text-white"
+              >
+                <option value="sync-button">
+                  实体键模拟 C0 56（推荐：哔声 + 屏显 + 含机身基准）
+                </option>
+                <option value="raw-legacy">
+                  底层静音兼容 C0 41/40（自动补机身 +{settings.remoteBodyOffsetMm}mm）
+                </option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                模拟实体测量键指令（默认 {DEFAULT_REMOTE_SYNC_HEX}）
+              </label>
+              <input
+                type="text"
+                value={settings.remoteSyncTriggerHex}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    remoteSyncTriggerHex: e.target.value.toUpperCase(),
+                  })
+                }
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs text-emerald-300 uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                前基准帧自动机身补偿 mm（仅用于 00 04 兼容帧，默认 {DEFAULT_BODY_OFFSET_MM}）
+              </label>
+              <input
+                type="number"
+                inputMode="numeric"
+                value={settings.remoteBodyOffsetMm}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  onUpdateSettings({
+                    remoteBodyOffsetMm: Number.isFinite(v) ? v : DEFAULT_BODY_OFFSET_MM,
+                  });
+                }}
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs text-yellow-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                开激光指令（兼容模式，默认 {DEFAULT_LASER_ON_HEX}）
               </label>
               <input
                 type="text"

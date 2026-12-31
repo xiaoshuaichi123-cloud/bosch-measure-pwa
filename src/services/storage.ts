@@ -69,6 +69,28 @@ export function loadSettings(): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      // 若旧版未显式开启过 enableSnapGuide，默认取消水平/垂直辅助线显示
+      enableSnapGuide: parsed.enableSnapGuide === true ? true : false,
+      snapAngleDeg:
+        parsed.enableSnapGuide === true && typeof parsed.snapAngleDeg === 'number' && parsed.snapAngleDeg > 0
+          ? parsed.snapAngleDeg
+          : 0,
+      remoteMode:
+        parsed.remoteMode === 'raw-legacy' ? 'raw-legacy' : 'sync-button',
+      remoteSyncTriggerHex:
+        typeof parsed.remoteSyncTriggerHex === 'string' && parsed.remoteSyncTriggerHex.trim()
+          ? parsed.remoteSyncTriggerHex
+          : DEFAULT_SETTINGS.remoteSyncTriggerHex,
+      remoteBodyOffsetMm:
+        typeof parsed.remoteBodyOffsetMm === 'number' && Number.isFinite(parsed.remoteBodyOffsetMm)
+          ? Math.round(parsed.remoteBodyOffsetMm)
+          : DEFAULT_SETTINGS.remoteBodyOffsetMm,
+      calibrationOffsetMm:
+        typeof parsed.calibrationOffsetMm === 'number' && Number.isFinite(parsed.calibrationOffsetMm)
+          ? Math.round(parsed.calibrationOffsetMm)
+          : 0,
+      // 每次启动默认处于加锁状态，防止误改校准值
+      calibrationLocked: true,
       laserFabPos:
         parsed.laserFabPos &&
         typeof parsed.laserFabPos.xPct === 'number' &&

@@ -11,6 +11,7 @@ interface KeypadModalProps {
   labelPresets: string[];
   onStepChange: (step: number) => void;
   onQuickAddLabelPreset?: (word: string) => void;
+  onRemoveLabelPreset?: (word: string) => void;
   onConfirm: (valueMm: number | null, label: string) => void;
   onClose: () => void;
 }
@@ -26,6 +27,7 @@ export function KeypadModal({
   labelPresets,
   onStepChange,
   onQuickAddLabelPreset,
+  onRemoveLabelPreset,
   onConfirm,
   onClose,
 }: KeypadModalProps) {
@@ -34,6 +36,9 @@ export function KeypadModal({
   const [stepInput, setStepInput] = useState(String(stepMm));
   const [remarkFocused, setRemarkFocused] = useState(false);
   const [showPresets, setShowPresets] = useState(false);
+  const [addingPreset, setAddingPreset] = useState(false);
+  const [newPresetDraft, setNewPresetDraft] = useState('');
+  const [managingPresets, setManagingPresets] = useState(false);
 
   const vp = useVisualViewport(open);
 
@@ -44,6 +49,9 @@ export function KeypadModal({
       setStepInput(String(stepMm > 0 ? stepMm : 10));
       setRemarkFocused(false);
       setShowPresets(false);
+      setAddingPreset(false);
+      setNewPresetDraft('');
+      setManagingPresets(false);
     }
   }, [open, initialValueMm, initialLabel, stepMm]);
 
@@ -98,8 +106,17 @@ export function KeypadModal({
     }
   };
 
-  // 当系统软键盘弹出（编辑备注或步长）时，自动收起自绘数字键区，保证全部按钮在键盘上方可见
-  const compactForKeyboard = remarkFocused || vp.isKeyboardOpen;
+  const handleAddCustomPreset = () => {
+    const w = newPresetDraft.trim();
+    if (!w) return;
+    onQuickAddLabelPreset?.(w);
+    setLabel(w);
+    setNewPresetDraft('');
+    setAddingPreset(false);
+  };
+
+  // 当系统软键盘弹出（编辑备注、添加常用词或步长）时，自动收起自绘数字键区，保证全部按钮在键盘上方可见
+  const compactForKeyboard = remarkFocused || addingPreset || vp.isKeyboardOpen;
   const trimmedLabel = label.trim();
   const canSaveNewPreset =
     Boolean(onQuickAddLabelPreset) &&
@@ -226,32 +243,108 @@ export function KeypadModal({
             </button>
           </div>
 
-          {(showPresets || remarkFocused) && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {labelPresets.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setLabel(preset);
-                    setShowPresets(false);
-                  }}
-                  className="px-2 py-1 rounded-md bg-canvas-elevated border border-canvas-border text-[11px] text-slate-200 font-medium active:bg-emerald-500/20"
-                >
-                  {preset}
-                </button>
-              ))}
-              {canSaveNewPreset && (
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => onQuickAddLabelPreset?.(trimmedLabel)}
-                  className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-[11px] text-emerald-300 font-bold flex items-center gap-0.5"
-                >
-                  <Plus className="w-3 h-3" />
-                  存为常用
-                </button>
+          {(showPresets || remarkFocused || addingPreset) && (
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {labelPresets.map((preset) => (
+                  <span
+                    key={preset}
+                    className="inline-flex items-center gap-1 rounded-md bg-canvas-elevated border border-canvas-border text-[11px] text-slate-200 font-medium"
+                  >
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setLabel(preset);
+                        if (!managingPresets) setShowPresets(false);
+                      }}
+                      className="px-2 py-1 active:bg-emerald-500/20"
+                    >
+                      {preset}
+                    </button>
+                    {managingPresets && onRemoveLabelPreset && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => onRemoveLabelPreset(preset)}
+                        className="pr-1.5 text-rose-300"
+                        aria-label={`删除 ${preset}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+
+                {canSaveNewPreset && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onQuickAddLabelPreset?.(trimmedLabel)}
+                    className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-[11px] text-emerald-300 font-bold flex items-center gap-0.5"
+                  >
+                    <Plus className="w-3 h-3" />
+                    存为常用
+                  </button>
+                )}
+
+                {onQuickAddLabelPreset && !addingPreset && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setAddingPreset(true)}
+                    className="px-2 py-1 rounded-md bg-sky-500/15 border border-sky-400/45 text-[11px] text-sky-300 font-bold flex items-center gap-0.5"
+                  >
+                    <Plus className="w-3 h-3" />
+                    添加常用
+                  </button>
+                )}
+
+                {onRemoveLabelPreset && labelPresets.length > 0 && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setManagingPresets((v) => !v)}
+                    className="px-2 py-1 rounded-md bg-canvas-bg border border-canvas-border text-[10px] text-slate-400 font-bold"
+                  >
+                    {managingPresets ? '完成管理' : '管理'}
+                  </button>
+                )}
+              </div>
+
+              {addingPreset && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newPresetDraft}
+                    onChange={(e) => setNewPresetDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleAddCustomPreset();
+                    }}
+                    placeholder="输入要长期保存的常用备注"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-canvas-bg border border-sky-400/60 text-xs text-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleAddCustomPreset}
+                    className="h-8 px-2.5 rounded-lg bg-sky-500 text-[#082f49] text-xs font-extrabold shrink-0"
+                  >
+                    添加
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setAddingPreset(false);
+                      setNewPresetDraft('');
+                    }}
+                    className="h-8 px-2 rounded-lg bg-canvas-elevated border border-canvas-border text-[11px] text-slate-300 shrink-0"
+                  >
+                    取消
+                  </button>
+                </div>
               )}
             </div>
           )}

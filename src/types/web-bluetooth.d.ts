@@ -58,10 +58,13 @@ interface BluetoothDevice extends EventTarget {
   readonly id: string;
   readonly name?: string;
   readonly gatt?: BluetoothRemoteGATTServer;
+  readonly watchingAdvertisements?: boolean;
+  watchAdvertisements?(options?: { signal?: AbortSignal }): Promise<void>;
 }
 
 interface Bluetooth extends EventTarget {
   requestDevice(options: RequestDeviceOptions): Promise<BluetoothDevice>;
+  getDevices?(): Promise<BluetoothDevice[]>;
   getAvailability?(): Promise<boolean>;
 }
 

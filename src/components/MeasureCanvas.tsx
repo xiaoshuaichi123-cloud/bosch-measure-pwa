@@ -37,6 +37,7 @@ interface MeasureCanvasProps {
   tool: ToolMode;
   defaultColor: string;
   snapAngleDeg: number;
+  enableSnapGuide: boolean;
   showMagnifier: boolean;
   hideUnitMm: boolean;
   readOnly?: boolean;
@@ -89,6 +90,7 @@ export function MeasureCanvas({
   tool,
   defaultColor,
   snapAngleDeg,
+  enableSnapGuide,
   showMagnifier,
   hideUnitMm,
   readOnly = false,
@@ -643,15 +645,16 @@ export function MeasureCanvas({
     const clampedPt = { x: clamp01(rawPt.x), y: clamp01(rawPt.y) };
 
     if (drag.kind === 'create-line') {
-      const snapped = applyAngleSnap(drag.anchor, clampedPt, iw, ih, snapAngleDeg);
+      const snapped = enableSnapGuide
+        ? applyAngleSnap(drag.anchor, clampedPt, iw, ih, snapAngleDeg)
+        : { point: clampedPt, axis: null as 'H' | 'V' | null };
       const list = draftAnnotationsRef.current ?? annotations;
       draftAnnotationsRef.current = list.map((a) =>
         a.id === drag.id && a.type === 'line' ? { ...a, p2: snapped.point } : a
       );
-      stateRef.current.snapHint = snapped.axis
-        ? { axis: snapped.axis, anchor: drag.anchor }
-        : null;
-      setSnapAxis(snapped.axis);
+      stateRef.current.snapHint =
+        enableSnapGuide && snapped.axis ? { axis: snapped.axis, anchor: drag.anchor } : null;
+      setSnapAxis(enableSnapGuide ? snapped.axis : null);
       stateRef.current.magnifier = {
         screenX: sx,
         screenY: sy,
@@ -684,12 +687,13 @@ export function MeasureCanvas({
       if (!target) return;
       let nextPt = clampedPt;
       if (target.type === 'line') {
-        const snapped = applyAngleSnap(drag.anchor, clampedPt, iw, ih, snapAngleDeg);
+        const snapped = enableSnapGuide
+          ? applyAngleSnap(drag.anchor, clampedPt, iw, ih, snapAngleDeg)
+          : { point: clampedPt, axis: null as 'H' | 'V' | null };
         nextPt = snapped.point;
-        stateRef.current.snapHint = snapped.axis
-          ? { axis: snapped.axis, anchor: drag.anchor }
-          : null;
-        setSnapAxis(snapped.axis);
+        stateRef.current.snapHint =
+          enableSnapGuide && snapped.axis ? { axis: snapped.axis, anchor: drag.anchor } : null;
+        setSnapAxis(enableSnapGuide ? snapped.axis : null);
       }
       const list = draftAnnotationsRef.current ?? annotations;
       draftAnnotationsRef.current = list.map((a) => {
@@ -1136,8 +1140,8 @@ export function MeasureCanvas({
         </button>
       )}
 
-      {/* 水平/垂直自动吸附提示徽章 */}
-      {!readOnly && snapAxis && (
+      {/* 水平/垂直自动吸附提示徽章（默认关闭，仅用户手动开启时显示） */}
+      {!readOnly && enableSnapGuide && snapAxis && (
         <div
           className={`absolute left-1/2 -translate-x-1/2 top-11 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shadow-lg pointer-events-none z-10 ${
             snapAxis === 'H'
@@ -1156,10 +1160,10 @@ export function MeasureCanvas({
         </div>
       )}
 
-      {/* 可自由拖动的迷你圆形「开启激光 → 点击测距」悬浮图标（48px） */}
+      {/* 可自由拖动的放大高透明圆形「开启激光 → 点击测距」盲操按钮（68px） */}
       {!readOnly && (
         <div
-          className="absolute z-20 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1"
+          className="absolute z-20 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1.5"
           style={{
             left: `${fabPos.xPct * 100}%`,
             top: `${fabPos.yPct * 100}%`,
@@ -1172,7 +1176,7 @@ export function MeasureCanvas({
                 e.stopPropagation();
                 onTurnLaserOff();
               }}
-              className="w-6 h-6 rounded-full bg-black/80 border border-amber-300/70 text-amber-200 flex items-center justify-center shadow-md active:scale-90"
+              className="w-7 h-7 rounded-full bg-black/45 border border-amber-300/65 text-amber-200 flex items-center justify-center shadow-md backdrop-blur-[2px] active:scale-90"
               title="关激光"
               aria-label="关激光"
             >
@@ -1185,18 +1189,18 @@ export function MeasureCanvas({
             onPointerMove={handleFabPointerMove}
             onPointerUp={handleFabPointerUp}
             onPointerCancel={handleFabPointerUp}
-            className={`w-12 h-12 rounded-full border-2 flex items-center justify-center shadow-2xl touch-none select-none transition-shadow ${
+            className={`w-[68px] h-[68px] rounded-full border-2 flex items-center justify-center shadow-lg touch-none select-none backdrop-blur-[2px] transition-all ${
               fabDragging ? 'scale-110 opacity-95' : 'active:scale-90'
             } ${
               bleBusy
-                ? 'bg-amber-500/35 border-amber-300 text-amber-100'
+                ? 'bg-amber-500/20 border-amber-300/80 text-amber-200'
                 : isArmed
-                ? 'bg-amber-400 border-white text-[#1b1603] shadow-[0_0_22px_rgba(250,204,21,0.75)] animate-pulse'
+                ? 'bg-amber-400/28 border-amber-300/95 text-amber-200 shadow-[0_0_24px_rgba(250,204,21,0.45)] animate-pulse'
                 : bleConnected
-                ? 'bg-emerald-500/90 border-emerald-200 text-[#052e16] shadow-[0_0_16px_rgba(34,197,94,0.45)]'
+                ? 'bg-emerald-500/20 border-emerald-400/75 text-emerald-300 shadow-[0_0_14px_rgba(34,197,94,0.28)]'
                 : bleCanReconnect
-                ? 'bg-amber-400/90 border-amber-200 text-[#1b1603]'
-                : 'bg-[#0e151e]/85 border-emerald-500/70 text-emerald-300 backdrop-blur-sm'
+                ? 'bg-amber-400/22 border-amber-300/75 text-amber-200'
+                : 'bg-[#0b0f14]/35 border-emerald-400/60 text-emerald-300/90'
             }`}
             title={
               bleConnected
@@ -1212,13 +1216,13 @@ export function MeasureCanvas({
             aria-label="激光测距"
           >
             {bleBusy ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
+              <Loader2 className="w-7 h-7 animate-spin" />
             ) : bleConnected ? (
-              <Crosshair className={`w-5 h-5 ${isArmed ? 'stroke-[2.8]' : 'stroke-[2.4]'}`} />
+              <Crosshair className={`w-7 h-7 ${isArmed ? 'stroke-[2.5]' : 'stroke-[2.2]'}`} />
             ) : bleCanReconnect ? (
-              <RefreshCw className="w-5 h-5 stroke-[2.3]" />
+              <RefreshCw className="w-7 h-7 stroke-[2.2]" />
             ) : (
-              <Bluetooth className="w-5 h-5" />
+              <Bluetooth className="w-7 h-7" />
             )}
           </button>
         </div>

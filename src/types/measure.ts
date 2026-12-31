@@ -100,6 +100,8 @@ export interface AppSettings {
   soundEnabled: boolean;
   vibrateEnabled: boolean;
   snapAngleDeg: number;
+  /** 是否开启水平/垂直吸附辅助线显示（默认关闭，方便自由标注细节） */
+  enableSnapGuide: boolean;
   maxImageDimension: number; // 0 = 原图
   defaultColor: string;
   showMagnifier: boolean;
@@ -111,6 +113,16 @@ export interface AppSettings {
   showSimButtonInBar: boolean;
   /** 两步远程激光测距：第一下开激光瞄准，第二下测量数值 */
   twoStepRemoteMeasure: boolean;
+  /** 远程触发模式：sync-button (C0 56 模拟实体键，有哔声/屏显/含机身基准) | raw-legacy (C0 41/40) */
+  remoteMode: 'sync-button' | 'raw-legacy';
+  /** 模拟实体测量键 HEX 指令（默认 C0 56 01 00 1E） */
+  remoteSyncTriggerHex: string;
+  /** 兼容模式 00 04 前基准帧自动补偿机身长度 (mm，GLM 50-27 CG 为 119mm) */
+  remoteBodyOffsetMm: number;
+  /** 设备校准固定偏移量 (mm，正负整数，加锁保护) */
+  calibrationOffsetMm: number;
+  /** 设备校准是否已锁定（防止误改） */
+  calibrationLocked: boolean;
   /** 开激光 HEX 指令（默认 C0 41 00 96） */
   laserOnHex: string;
   /** 关激光 HEX 指令（默认 C0 42 00 1E） */
@@ -172,7 +184,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoAdvanceToNextEmpty: false,
   soundEnabled: true,
   vibrateEnabled: true,
-  snapAngleDeg: 8,
+  snapAngleDeg: 0,
+  enableSnapGuide: false,
   maxImageDimension: 2560,
   defaultColor: '#22c55e',
   showMagnifier: true,
@@ -180,6 +193,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   keypadStepMm: 10,
   showSimButtonInBar: false,
   twoStepRemoteMeasure: true,
+  remoteMode: 'sync-button',
+  remoteSyncTriggerHex: 'C0 56 01 00 1E',
+  remoteBodyOffsetMm: 119,
+  calibrationOffsetMm: 0,
+  calibrationLocked: true,
   laserOnHex: 'C0 41 00 96',
   laserOffHex: 'C0 42 00 1E',
   laserFabPos: { ...DEFAULT_LASER_FAB_POS },
@@ -195,6 +213,9 @@ export interface BleMeasurementEvent {
   rawHex: string;
   protocol: 'C055' | '0004' | 'SIM';
   timestamp: number;
+  rawMm?: number;
+  bodyOffsetAppliedMm?: number;
+  calibrationOffsetMm?: number;
 }
 
 export type BleConnectionState =

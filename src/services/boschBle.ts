@@ -8,15 +8,56 @@ export const BOSCH_SERVICE_UUID = '02a6c0d0-0451-4000-b000-fb3210111989';
 export const BOSCH_CHAR_UUID = '02a6c0d1-0451-4000-b000-fb3210111989';
 export const DEFAULT_AUTO_SYNC_HEX = 'C0 55 02 01 00 1A';
 export const DEFAULT_REMOTE_TRIGGER_HEX = 'C0 40 00 EE';
+export const DEFAULT_REMOTE_SYNC_HEX = 'C0 56 01 00 1E';
 export const DEFAULT_LASER_ON_HEX = 'C0 41 00 96';
 export const DEFAULT_LASER_OFF_HEX = 'C0 42 00 1E';
+export const DEFAULT_BODY_OFFSET_MM = 119;
 
+const REMEMBERED_DEVICE_KEY = 'bosch-last-ble-device-v1';
 const LASER_ARMED_TIMEOUT_MS = 45000;
-
 const SIM_PRESETS_MM = [685, 920, 1250, 1580, 1872, 2140, 2410, 2840, 3260, 3895];
-const MAX_LOGS = 20;
-const AUTO_RECONNECT_MAX_ATTEMPTS = 5;
-const AUTO_RECONNECT_DELAY_MS = 3500;
+const MAX_LOGS = 24;
+const WATCHDOG_INTERVAL_MS = 6000;
+const WATCHDOG_PROBE_MS = 12000;
+const WATCHDOG_DROP_MS = 20000;
+const BACKOFF_STEPS_MS = [2000, 3000, 5000, 8000];
+
+export interface RememberedBleDevice {
+  id: string;
+  name: string;
+  savedAt: number;
+}
+
+export function getRememberedDevice(): RememberedBleDevice | null {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_DEVICE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RememberedBleDevice>;
+    if (typeof parsed.id === 'string' && parsed.id) {
+      return {
+        id: parsed.id,
+        name: typeof parsed.name === 'string' && parsed.name ? parsed.name : 'Bosch GLM',
+        savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRememberedDevice(device: BluetoothDevice): void {
+  try {
+    const rec: RememberedBleDevice = {
+      id: device.id,
+      name: device.name || 'Bosch GLM',
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(REMEMBERED_DEVICE_KEY, JSON.stringify(rec));
+  } catch {
+    // 忽略配额异常
+  }
+}
 
 export function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
@@ -47,6 +88,7 @@ function nowTimeStr(): string {
 export interface BoschBleSnapshot {
   connectionState: BleConnectionState;
   deviceName: string;
+  rememberedDevice: RememberedBleDevice | null;
   canReconnect: boolean;
   wasUnexpectedDisconnect: boolean;
   laserArmed: boolean;
@@ -59,6 +101,7 @@ export interface BoschBleSnapshot {
 type Listener = (snapshot: BoschBleSnapshot) => void;
 type MeasurementListener = (event: BleMeasurementEvent) => void;
 type HeartbeatListener = (timestamp: number) => void;
+type NoticeListener = (notice: { level: 'info' | 'warn'; message: string }) => void;
 
 export class BoschBleService {
   private device: BluetoothDevice | null = null;
@@ -66,26 +109,40 @@ export class BoschBleService {
   private boundDisconnect = this.handleDisconnect.bind(this);
   private boundNotification = this.handleNotification.bind(this);
   private disconnectBoundDevice: BluetoothDevice | null = null;
+  private advAbortController: AbortController | null = null;
 
   private connectionState: BleConnectionState = 'disconnected';
   private deviceName = '';
+  private rememberedDevice: RememberedBleDevice | null = getRememberedDevice();
   private manualDisconnect = false;
   private wasUnexpectedDisconnect = false;
   private laserArmed = false;
   private laserTimeoutTimer: number | null = null;
+  private measureResetTimer: number | null = null;
   private lastHeartbeatAt: number | null = null;
+  private lastActivityAt = 0;
+  private lastProbeSentAt = 0;
+  private lastSyncTriggerSentAt = 0;
+  private watchdogTimer: number | null = null;
   private lastMeasurement: BleMeasurementEvent | null = null;
-  private autoSyncHex = DEFAULT_AUTO_SYNC_HEX;
 
-  private lastC055Seq: number | null = null;
+  // 运行时可配置参数
+  private autoSyncHex = DEFAULT_AUTO_SYNC_HEX;
+  private remoteBodyOffsetMm = DEFAULT_BODY_OFFSET_MM;
+  private calibrationOffsetMm = 0;
+
+  // 完整帧去重（防止 indication 重传导致重复录入）
+  private lastC055Hex = '';
   private lastC055Time = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
+  private autoConnectInFlight = false;
   private logs: BleLogEntry[] = [];
 
   private stateListeners = new Set<Listener>();
   private measurementListeners = new Set<MeasurementListener>();
   private heartbeatListeners = new Set<HeartbeatListener>();
+  private noticeListeners = new Set<NoticeListener>();
 
   isSupported(): boolean {
     return typeof navigator !== 'undefined' && Boolean(navigator.bluetooth);
@@ -95,7 +152,8 @@ export class BoschBleService {
     return {
       connectionState: this.connectionState,
       deviceName: this.deviceName,
-      canReconnect: Boolean(this.device),
+      rememberedDevice: this.rememberedDevice,
+      canReconnect: Boolean(this.device || this.rememberedDevice),
       wasUnexpectedDisconnect: this.wasUnexpectedDisconnect,
       laserArmed: this.laserArmed,
       lastHeartbeatAt: this.lastHeartbeatAt,
@@ -103,17 +161,6 @@ export class BoschBleService {
       reconnectAttempt: this.reconnectAttempt,
       logs: [...this.logs],
     };
-  }
-
-  private clearLaserArmed(emit = false): void {
-    if (this.laserTimeoutTimer !== null) {
-      window.clearTimeout(this.laserTimeoutTimer);
-      this.laserTimeoutTimer = null;
-    }
-    if (this.laserArmed) {
-      this.laserArmed = false;
-      if (emit) this.emitState();
-    }
   }
 
   subscribeState(cb: Listener): () => void {
@@ -132,15 +179,53 @@ export class BoschBleService {
     return () => this.heartbeatListeners.delete(cb);
   }
 
+  subscribeNotice(cb: NoticeListener): () => void {
+    this.noticeListeners.add(cb);
+    return () => this.noticeListeners.delete(cb);
+  }
+
+  configure(opts: {
+    autoSyncHex?: string;
+    remoteBodyOffsetMm?: number;
+    calibrationOffsetMm?: number;
+  }): void {
+    if (opts.autoSyncHex?.trim()) {
+      this.autoSyncHex = opts.autoSyncHex.trim();
+    }
+    if (typeof opts.remoteBodyOffsetMm === 'number' && Number.isFinite(opts.remoteBodyOffsetMm)) {
+      this.remoteBodyOffsetMm = Math.round(opts.remoteBodyOffsetMm);
+    }
+    if (typeof opts.calibrationOffsetMm === 'number' && Number.isFinite(opts.calibrationOffsetMm)) {
+      this.calibrationOffsetMm = Math.round(opts.calibrationOffsetMm);
+    }
+  }
+
   setAutoSyncHex(hex: string): void {
     if (hex.trim()) {
       this.autoSyncHex = hex.trim();
     }
   }
 
+  forgetRememberedDevice(): void {
+    try {
+      localStorage.removeItem(REMEMBERED_DEVICE_KEY);
+    } catch {
+      // 忽略异常
+    }
+    this.rememberedDevice = null;
+    this.stopAdvertisementWatch();
+    this.cancelAutoReconnect();
+    this.pushLog('SYS', '已清除记忆设备，下次需重新手动扫描连接');
+    this.emitState();
+  }
+
   private emitState(): void {
     const snap = this.getSnapshot();
     this.stateListeners.forEach((cb) => cb(snap));
+  }
+
+  private emitNotice(level: 'info' | 'warn', message: string): void {
+    this.noticeListeners.forEach((cb) => cb({ level, message }));
   }
 
   private pushLog(type: BleLogEntry['type'], message: string, hex?: string): void {
@@ -161,11 +246,200 @@ export class BoschBleService {
     this.emitState();
   }
 
+  private clearLaserArmed(emit = false): void {
+    if (this.laserTimeoutTimer !== null) {
+      window.clearTimeout(this.laserTimeoutTimer);
+      this.laserTimeoutTimer = null;
+    }
+    if (this.measureResetTimer !== null) {
+      window.clearTimeout(this.measureResetTimer);
+      this.measureResetTimer = null;
+    }
+    if (this.laserArmed) {
+      this.laserArmed = false;
+      if (emit) this.emitState();
+    }
+  }
+
+  private armLaserTimeout(): void {
+    if (this.laserTimeoutTimer !== null) {
+      window.clearTimeout(this.laserTimeoutTimer);
+    }
+    this.laserTimeoutTimer = window.setTimeout(() => {
+      this.laserTimeoutTimer = null;
+      if (this.laserArmed) {
+        this.laserArmed = false;
+        this.pushLog('SYS', '激光瞄准状态已自动超时复位');
+        this.emitState();
+      }
+    }, LASER_ARMED_TIMEOUT_MS);
+  }
+
   private cancelAutoReconnect(): void {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  private stopAdvertisementWatch(): void {
+    if (this.advAbortController) {
+      try {
+        this.advAbortController.abort();
+      } catch {
+        // 忽略
+      }
+      this.advAbortController = null;
+    }
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogTimer !== null) {
+      window.clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  private startWatchdog(): void {
+    this.stopWatchdog();
+    this.lastActivityAt = Date.now();
+    this.lastProbeSentAt = 0;
+
+    this.watchdogTimer = window.setInterval(() => {
+      if (this.connectionState !== 'connected' || !this.characteristic) {
+        this.stopWatchdog();
+        return;
+      }
+      const now = Date.now();
+      const idleMs = now - this.lastActivityAt;
+
+      if (idleMs >= WATCHDOG_DROP_MS) {
+        this.pushLog('ERR', `链路静默超过 ${Math.round(idleMs / 1000)}s，主动重连恢复`);
+        this.stopWatchdog();
+        if (this.device?.gatt?.connected) {
+          this.device.gatt.disconnect();
+        } else {
+          this.handleDisconnect();
+        }
+        return;
+      }
+
+      if (idleMs >= WATCHDOG_PROBE_MS && now - this.lastProbeSentAt >= WATCHDOG_PROBE_MS) {
+        this.lastProbeSentAt = now;
+        void this.writeHex(this.autoSyncHex, '保活探测').catch(() => {
+          this.pushLog('ERR', '保活探测写入失败，准备自动重连');
+          if (this.device?.gatt?.connected) {
+            this.device.gatt.disconnect();
+          }
+        });
+      }
+    }, WATCHDOG_INTERVAL_MS);
+  }
+
+  /** 启动时或切回前台时自动搜索并连接已授权设备（无需弹窗询问） */
+  async tryAutoConnect(): Promise<boolean> {
+    if (
+      !this.isSupported() ||
+      this.manualDisconnect ||
+      this.autoConnectInFlight ||
+      this.connectionState === 'connected' ||
+      this.connectionState === 'connecting'
+    ) {
+      return this.connectionState === 'connected';
+    }
+
+    // 1. 若内存中已有设备对象，直接重连
+    if (this.device) {
+      this.autoConnectInFlight = true;
+      try {
+        this.connectionState = 'reconnecting';
+        this.emitState();
+        await this.attachAndConnectDevice(this.device);
+        return true;
+      } catch {
+        this.connectionState = 'disconnected';
+        this.emitState();
+        this.startAdvertisementWatch(this.device);
+        this.scheduleAutoReconnect();
+        return false;
+      } finally {
+        this.autoConnectInFlight = false;
+      }
+    }
+
+    // 2. 使用 Web Bluetooth 持久授权 API 获取之前已连接过的设备
+    const getDevices = navigator.bluetooth?.getDevices;
+    if (typeof getDevices !== 'function') {
+      return false;
+    }
+
+    this.autoConnectInFlight = true;
+    try {
+      const devices = await getDevices.call(navigator.bluetooth);
+      if (!devices || devices.length === 0) {
+        return false;
+      }
+
+      // 优先匹配记住的设备 ID，其次选带 Bosch/GLM 名称的，最后选第一个
+      const remembered = this.rememberedDevice ?? getRememberedDevice();
+      const target =
+        (remembered && devices.find((d) => d.id === remembered.id)) ||
+        devices.find((d) => /bosch|glm/i.test(d.name || '')) ||
+        devices[0];
+
+      if (!target) return false;
+
+      this.device = target;
+      this.deviceName = target.name || remembered?.name || 'Bosch GLM';
+      this.connectionState = 'reconnecting';
+      this.pushLog('SYS', `自动发现已授权设备：${this.deviceName}，尝试免询问连接...`);
+      this.emitState();
+
+      try {
+        await this.attachAndConnectDevice(target);
+        return true;
+      } catch {
+        this.connectionState = 'disconnected';
+        this.pushLog('SYS', `设备暂未响应，已开启后台监听（开机后将自动连接）`);
+        this.emitState();
+        this.startAdvertisementWatch(target);
+        this.scheduleAutoReconnect();
+        return false;
+      }
+    } catch (err) {
+      const error = err as Error;
+      this.pushLog('SYS', `自动连接跳过：${error.message}`);
+      return false;
+    } finally {
+      this.autoConnectInFlight = false;
+    }
+  }
+
+  private startAdvertisementWatch(device: BluetoothDevice): void {
+    if (this.manualDisconnect || typeof device.watchAdvertisements !== 'function') {
+      return;
+    }
+    this.stopAdvertisementWatch();
+    const controller = new AbortController();
+    this.advAbortController = controller;
+
+    const onAdv = () => {
+      if (this.manualDisconnect || this.connectionState === 'connected') {
+        this.stopAdvertisementWatch();
+        return;
+      }
+      this.stopAdvertisementWatch();
+      this.pushLog('SYS', `检测到 ${device.name || 'Bosch GLM'} 广播上线，自动连接...`);
+      void this.reconnect().catch(() => {
+        // 若仍失败，交由退避重连继续
+      });
+    };
+
+    device.addEventListener('advertisementreceived', onAdv, { once: true });
+    void device.watchAdvertisements({ signal: controller.signal }).catch(() => {
+      // 部分设备不支持广播监听，静默退回定时退避重连
+      this.stopAdvertisementWatch();
+    });
   }
 
   async connect(acceptAll = false, autoSyncHex?: string): Promise<void> {
@@ -180,6 +454,7 @@ export class BoschBleService {
     }
 
     this.cancelAutoReconnect();
+    this.stopAdvertisementWatch();
     this.manualDisconnect = false;
     this.wasUnexpectedDisconnect = false;
     this.connectionState = 'connecting';
@@ -226,7 +501,7 @@ export class BoschBleService {
     }
 
     this.device = device;
-    this.deviceName = device.name || 'Bosch GLM';
+    this.deviceName = device.name || this.rememberedDevice?.name || 'Bosch GLM';
 
     if (this.disconnectBoundDevice !== device) {
       device.addEventListener('gattserverdisconnected', this.boundDisconnect);
@@ -241,7 +516,6 @@ export class BoschBleService {
     const service = await server.getPrimaryService(BOSCH_SERVICE_UUID);
     const char = await service.getCharacteristic(BOSCH_CHAR_UUID);
 
-    // 移除可能重复的监听
     try {
       char.removeEventListener('characteristicvaluechanged', this.boundNotification);
     } catch {
@@ -252,24 +526,36 @@ export class BoschBleService {
     await char.startNotifications();
     char.addEventListener('characteristicvaluechanged', this.boundNotification);
 
+    // 记住已成功连接的设备，下次打开免弹窗自动连接
+    saveRememberedDevice(device);
+    this.rememberedDevice = getRememberedDevice();
+
+    this.stopAdvertisementWatch();
+    this.cancelAutoReconnect();
     this.connectionState = 'connected';
     this.reconnectAttempt = 0;
     this.wasUnexpectedDisconnect = false;
+    this.lastActivityAt = Date.now();
     this.pushLog('SYS', `已连接 ${this.deviceName} 并开启 Notify/Indicate`);
 
-    // 关键：开启监听后自动发送 Auto-Sync 握手指令，解锁实体键主动推送
+    // 激活自动同步推送（解锁实体测量键与 C0 56 远程按键帧）
     try {
       await this.writeHex(this.autoSyncHex, '自动同步握手 (Auto-Sync)');
     } catch (err) {
       const error = err as Error;
       this.pushLog('ERR', `Auto-Sync 握手发送失败: ${error.message}`);
     }
+    this.startWatchdog();
     this.emitState();
   }
 
   async reconnect(): Promise<void> {
     if (!this.device) {
-      throw new Error('尚未连接过设备，请先扫描连接');
+      const ok = await this.tryAutoConnect();
+      if (!ok) {
+        throw new Error('未找到可免询问重连的设备，请点击扫描连接一次');
+      }
+      return;
     }
     this.cancelAutoReconnect();
     this.manualDisconnect = false;
@@ -285,15 +571,20 @@ export class BoschBleService {
       this.wasUnexpectedDisconnect = true;
       this.pushLog('ERR', `重连失败: ${error.message}`);
       this.emitState();
+      this.startAdvertisementWatch(this.device);
+      this.scheduleAutoReconnect();
       throw err;
     }
   }
 
   disconnect(): void {
     this.cancelAutoReconnect();
+    this.stopAdvertisementWatch();
+    this.stopWatchdog();
     this.manualDisconnect = true;
     this.wasUnexpectedDisconnect = false;
     this.reconnectAttempt = 0;
+    this.clearLaserArmed(false);
     if (this.device?.gatt?.connected) {
       this.device.gatt.disconnect();
       this.pushLog('SYS', '已主动断开蓝牙连接');
@@ -320,6 +611,7 @@ export class BoschBleService {
 
   private handleDisconnect(): void {
     this.cleanupChar();
+    this.stopWatchdog();
     this.clearLaserArmed(false);
     this.connectionState = 'disconnected';
 
@@ -330,20 +622,22 @@ export class BoschBleService {
     }
 
     this.wasUnexpectedDisconnect = true;
-    this.pushLog('SYS', '设备已休眠或意外断开，可点顶部“一键重连”');
+    this.pushLog('SYS', '设备已休眠或意外断开，正在自动尝试重连...');
     this.emitState();
+    if (this.device) {
+      this.startAdvertisementWatch(this.device);
+    }
     this.scheduleAutoReconnect();
   }
 
   private scheduleAutoReconnect(): void {
-    if (
-      !this.device ||
-      this.manualDisconnect ||
-      this.reconnectAttempt >= AUTO_RECONNECT_MAX_ATTEMPTS
-    ) {
+    if (!this.device || this.manualDisconnect) {
       return;
     }
     this.cancelAutoReconnect();
+    const delay =
+      BACKOFF_STEPS_MS[Math.min(this.reconnectAttempt, BACKOFF_STEPS_MS.length - 1)];
+
     this.reconnectTimer = window.setTimeout(async () => {
       if (this.manualDisconnect || !this.device || this.connectionState === 'connected') {
         return;
@@ -362,7 +656,7 @@ export class BoschBleService {
         this.emitState();
         this.scheduleAutoReconnect();
       }
-    }, AUTO_RECONNECT_DELAY_MS);
+    }, delay);
   }
 
   async writeHex(hexStr: string, label = '指令'): Promise<void> {
@@ -373,7 +667,6 @@ export class BoschBleService {
     const formatted = bytesToHex(bytes);
     const ch = this.characteristic;
 
-    // 实机特征属性为 [write, indicate]，优先 writeValueWithResponse，失败自动降级
     if (ch.properties.write && typeof ch.writeValueWithResponse === 'function') {
       try {
         await ch.writeValueWithResponse(bytes);
@@ -405,18 +698,38 @@ export class BoschBleService {
     throw new Error('特征值不支持写入操作');
   }
 
+  /** 推荐方式：发送 C0 56 01 00 1E 模拟实体测量键（发哔声、亮激光、屏显、按机身基准推送 C0 55） */
+  async triggerSyncButton(hexStr = DEFAULT_REMOTE_SYNC_HEX): Promise<'aimed' | 'measuring'> {
+    this.lastSyncTriggerSentAt = Date.now();
+    const wasArmed = this.laserArmed;
+    await this.writeHex(
+      hexStr,
+      wasArmed ? '模拟测量键(测距出数)' : '模拟测量键(开激光瞄准)'
+    );
+
+    if (!wasArmed) {
+      this.laserArmed = true;
+      this.armLaserTimeout();
+      this.emitState();
+      return 'aimed';
+    }
+
+    // 第 2 下发出后等待 C0 55 帧返回；2.5 秒未收到则自动复位防按钮卡死
+    if (this.measureResetTimer !== null) {
+      window.clearTimeout(this.measureResetTimer);
+    }
+    this.measureResetTimer = window.setTimeout(() => {
+      this.measureResetTimer = null;
+      this.clearLaserArmed(true);
+    }, 2500);
+    return 'measuring';
+  }
+
   async turnLaserOn(hexStr = DEFAULT_LASER_ON_HEX): Promise<void> {
     await this.writeHex(hexStr, '开启激光瞄准');
     this.clearLaserArmed(false);
     this.laserArmed = true;
-    this.laserTimeoutTimer = window.setTimeout(() => {
-      this.laserTimeoutTimer = null;
-      if (this.laserArmed) {
-        this.laserArmed = false;
-        this.pushLog('SYS', '激光瞄准状态已自动超时复位');
-        this.emitState();
-      }
-    }, LASER_ARMED_TIMEOUT_MS);
+    this.armLaserTimeout();
     this.emitState();
   }
 
@@ -435,7 +748,7 @@ export class BoschBleService {
 
   async triggerRemoteMeasure(hexStr = DEFAULT_REMOTE_TRIGGER_HEX): Promise<void> {
     try {
-      await this.writeHex(hexStr, '远程单次测距');
+      await this.writeHex(hexStr, '远程单次测距(兼容)');
     } finally {
       this.clearLaserArmed(true);
     }
@@ -448,57 +761,102 @@ export class BoschBleService {
 
     const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     const hex = bytesToHex(bytes);
+    const now = Date.now();
+    this.lastActivityAt = now;
 
-    // 1. 静默过滤心跳帧（如 C0 11 00 3A），仅用于刷新在线呼吸灯
+    // 1. 静默过滤心跳帧（如 C0 11 00 3A），仅用于刷新在线呼吸灯与看门狗
     if (bytes.length === 4 && bytes[0] === 0xc0 && bytes[1] === 0x11) {
-      const now = Date.now();
       this.lastHeartbeatAt = now;
       this.heartbeatListeners.forEach((cb) => cb(now));
       return;
     }
 
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-    // 2. 实体键主动推送帧：C0 55 ...（offset 7 Little-Endian float32，单位米）
-    if (bytes.length >= 11 && bytes[0] === 0xc0 && bytes[1] === 0x55) {
-      const seq = bytes[5];
-      const now = Date.now();
-      if (this.lastC055Seq === seq && now - this.lastC055Time < 400) {
+    // 2. 检测短应答错误帧（例如固件不支持 C0 56 时返回的非 00 状态码）
+    if (bytes.length >= 2 && bytes.length <= 4 && bytes[0] !== 0xc0) {
+      const status = bytes[0] & 0x3f;
+      if (status !== 0 && now - this.lastSyncTriggerSentAt < 1800) {
+        this.pushLog('ERR', `设备拒绝了远程按键指令 (status=0x${status.toString(16).toUpperCase()})，可在设置切换兼容模式`, hex);
+        this.emitNotice('warn', '当前固件可能不支持 C0 56 模拟按键，请在设置中切换为「底层静音兼容 (+119mm)」');
+        this.clearLaserArmed(true);
         return;
       }
+      if (status === 0 && bytes[1] === 0x00) {
+        this.pushLog('RX', '指令确认 OK', hex);
+        return;
+      }
+    }
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    // 3. 实体键 / C0 56 模拟按键主动推送帧：C0 55 10 <type> ...
+    if (bytes.length >= 11 && bytes[0] === 0xc0 && bytes[1] === 0x55) {
+      const frameType = bytes[3];
+
+      // 激光开/关事件
+      if (frameType === 0x02) {
+        this.pushLog('RX', '激光状态变更事件', hex);
+        return;
+      }
+      // 模式切换事件
+      if (frameType === 0xf2) {
+        this.pushLog('RX', '设备模式切换事件', hex);
+        return;
+      }
+      // 测量失败
+      if (frameType === 0xfe) {
+        this.clearLaserArmed(true);
+        this.pushLog('ERR', '测量失败（距离过近/过远或信号不足）', hex);
+        this.emitNotice('warn', '测距失败：请检查目标距离与反射面');
+        return;
+      }
+
+      // 完整字节帧短期去重，防止 indication 重传导致重复录入
+      if (this.lastC055Hex === hex && now - this.lastC055Time < 400) {
+        return;
+      }
+
       const meters = view.getFloat32(7, true);
       if (Number.isFinite(meters) && meters >= 0.02 && meters <= 150) {
-        this.lastC055Seq = seq;
+        this.lastC055Hex = hex;
         this.lastC055Time = now;
-        const mm = Math.round(meters * 1000);
+        const rawMm = Math.round(meters * 1000);
+        const finalMm = Math.max(0, rawMm + this.calibrationOffsetMm);
         this.dispatchMeasurement({
-          mm,
-          meters,
+          mm: finalMm,
+          meters: finalMm / 1000,
           rawHex: hex,
           protocol: 'C055',
           timestamp: now,
+          rawMm,
+          bodyOffsetAppliedMm: 0,
+          calibrationOffsetMm: this.calibrationOffsetMm,
         });
       } else {
-        this.pushLog('RX', `收到 C0 55 帧但距离越界: ${meters}`, hex);
+        this.pushLog('RX', `收到 C0 55 帧(type=0x${frameType.toString(16)}) 距离越界: ${meters}`, hex);
       }
       return;
     }
 
-    // 3. 远程触发响应帧：00 04 ...（offset 2 Little-Endian uint32 * 0.05 mm）
+    // 4. 底层静音前基准触发响应帧：00 04 ...（自动补偿机身尺寸 119mm）
     if (bytes.length >= 6 && bytes[0] === 0x00 && bytes[1] === 0x04) {
       const rawUint32 = view.getUint32(2, true);
-      const meters = rawUint32 / 20000;
-      const mm = Math.round(rawUint32 * 0.05);
-      if (Number.isFinite(meters) && meters >= 0.02 && meters <= 150) {
+      const rawMeters = rawUint32 / 20000;
+      const rawMm = Math.round(rawUint32 * 0.05);
+      if (Number.isFinite(rawMeters) && rawMeters >= 0.02 && rawMeters <= 150) {
+        const bodyOffset = this.remoteBodyOffsetMm;
+        const finalMm = Math.max(0, rawMm + bodyOffset + this.calibrationOffsetMm);
         this.dispatchMeasurement({
-          mm,
-          meters,
+          mm: finalMm,
+          meters: finalMm / 1000,
           rawHex: hex,
           protocol: '0004',
-          timestamp: Date.now(),
+          timestamp: now,
+          rawMm,
+          bodyOffsetAppliedMm: bodyOffset,
+          calibrationOffsetMm: this.calibrationOffsetMm,
         });
       } else {
-        this.pushLog('RX', `收到 00 04 帧但距离越界: ${meters}`, hex);
+        this.pushLog('RX', `收到 00 04 帧但距离越界: ${rawMeters}`, hex);
       }
       return;
     }
@@ -509,9 +867,18 @@ export class BoschBleService {
   private dispatchMeasurement(evt: BleMeasurementEvent): void {
     this.clearLaserArmed(false);
     this.lastMeasurement = evt;
+    const offsetDetails: string[] = [];
+    if (evt.bodyOffsetAppliedMm) {
+      offsetDetails.push(`机身+${evt.bodyOffsetAppliedMm}`);
+    }
+    if (evt.calibrationOffsetMm) {
+      const s = evt.calibrationOffsetMm > 0 ? `+${evt.calibrationOffsetMm}` : `${evt.calibrationOffsetMm}`;
+      offsetDetails.push(`校准${s}`);
+    }
+    const suffix = offsetDetails.length > 0 ? ` [${offsetDetails.join(', ')}]` : '';
     this.pushLog(
       'RX',
-      `[${evt.protocol}] ${evt.mm} mm (${evt.meters.toFixed(4)} m)`,
+      `[${evt.protocol}] ${evt.mm} mm (原${evt.rawMm ?? evt.mm}mm)${suffix}`,
       evt.rawHex
     );
     this.measurementListeners.forEach((cb) => cb(evt));
@@ -520,16 +887,20 @@ export class BoschBleService {
 
   /** 内置模拟器：发送模拟测距读数用于无真机调试 */
   simulateMeasurement(customMm?: number): BleMeasurementEvent {
-    const mm =
+    const rawMm =
       typeof customMm === 'number' && Number.isFinite(customMm) && customMm > 0
         ? Math.round(customMm)
         : SIM_PRESETS_MM[Math.floor(Math.random() * SIM_PRESETS_MM.length)];
+    const finalMm = Math.max(0, rawMm + this.calibrationOffsetMm);
     const evt: BleMeasurementEvent = {
-      mm,
-      meters: mm / 1000,
+      mm: finalMm,
+      meters: finalMm / 1000,
       rawHex: 'SIMULATED',
       protocol: 'SIM',
       timestamp: Date.now(),
+      rawMm,
+      bodyOffsetAppliedMm: 0,
+      calibrationOffsetMm: this.calibrationOffsetMm,
     };
     this.dispatchMeasurement(evt);
     return evt;

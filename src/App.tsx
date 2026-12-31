@@ -210,6 +210,9 @@ export function App() {
       applyAnnotations(next, true);
       triggerFeedback(latestRef.current.settings);
 
+      const cal = latestRef.current.settings.calibrationOffsetMm;
+      const calHint = cal ? ` (校准${cal > 0 ? `+${cal}` : cal})` : '';
+
       if (latestRef.current.settings.autoAdvanceToNextEmpty) {
         const nextEmpty = next.find(
           (a) =>
@@ -220,22 +223,37 @@ export function App() {
         );
         if (nextEmpty) {
           setSelectedId(nextEmpty.id);
-          showToast(`已填入 ${mm}，已跳至下一条空线`);
+          showToast(`已填入 ${mm}${calHint}，已跳至下一条空线`);
           return true;
         }
       }
-      showToast(`已填入 ${mm}`);
+      showToast(`已填入 ${mm}${calHint}`);
       return true;
     },
     [applyAnnotations, showToast]
   );
 
-  // 订阅 Bosch BLE 状态、心跳和测距事件
+  // 同步运行参数给 BLE 服务（自动同步指令 / 119mm机身补偿 / 校准固定偏移）
   useEffect(() => {
-    boschBle.setAutoSyncHex(settings.autoSyncHex);
+    boschBle.configure({
+      autoSyncHex: settings.autoSyncHex,
+      remoteBodyOffsetMm: settings.remoteBodyOffsetMm,
+      calibrationOffsetMm: settings.calibrationOffsetMm,
+    });
+  }, [
+    settings.autoSyncHex,
+    settings.remoteBodyOffsetMm,
+    settings.calibrationOffsetMm,
+  ]);
+
+  // 订阅 Bosch BLE 状态、心跳、提示和测距事件
+  useEffect(() => {
     const unsubState = boschBle.subscribeState(setBle);
     const unsubHb = boschBle.subscribeHeartbeat(() => {
       setHeartbeatPulse((n) => n + 1);
+    });
+    const unsubNotice = boschBle.subscribeNotice((n) => {
+      showToast(n.message, n.level === 'warn' ? 3600 : 2200);
     });
     const unsubMeas = boschBle.subscribeMeasurement((evt: BleMeasurementEvent) => {
       const {
@@ -245,7 +263,6 @@ export function App() {
         annotations: anns,
         settings: s,
       } = latestRef.current;
-      // 阅读模式下完全忽略测距写入，避免误改或打扰翻阅
       if (ro) return;
       if (v === 'canvas' && sid) {
         const target = anns.find((a) => a.id === sid);
@@ -280,11 +297,12 @@ export function App() {
     return () => {
       unsubState();
       unsubHb();
+      unsubNotice();
       unsubMeas();
     };
   }, [applyMeasurementToLine, showToast]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 启动：申请持久存储 + 检查紧急草稿自动恢复 + 加载项目
+  // 启动：申请持久存储 + 检查紧急草稿 + 自动免询问搜索连接已记忆蓝牙测距仪 + 加载项目
   useEffect(() => {
     const wl = new WakeLockController(setWakeLocked);
     wakeLockRef.current = wl;
@@ -301,6 +319,8 @@ export function App() {
         clearEmergencyDraft(draft.photoId);
       }
       await refreshProjects();
+      // 打开软件后自动搜索并尝试免询问重连记住的蓝牙设备
+      void boschBle.tryAutoConnect();
     })();
 
     return () => {
@@ -308,7 +328,7 @@ export function App() {
     };
   }, [refreshProjects, showToast]);
 
-  // 异常退出/切后台兜底：立即将当前画板写入紧急草稿（阅读模式跳过）
+  // 异常退出/切后台兜底写草稿 + 切回前台自动恢复蓝牙连接
   useEffect(() => {
     const flushDraft = () => {
       const {
@@ -324,7 +344,11 @@ export function App() {
       }
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flushDraft();
+      if (document.visibilityState === 'hidden') {
+        flushDraft();
+      } else if (document.visibilityState === 'visible') {
+        void boschBle.tryAutoConnect();
+      }
     };
     window.addEventListener('pagehide', flushDraft);
     document.addEventListener('visibilitychange', onVisibility);
@@ -402,6 +426,20 @@ export function App() {
     [showToast]
   );
 
+  const handleRemovePreset = useCallback(
+    (
+      key: 'customTextPresets' | 'customSpacePresets' | 'customLineLabelPresets',
+      word: string
+    ) => {
+      setSettings((prev) => {
+        const next = { ...prev, [key]: prev[key].filter((w) => w !== word) };
+        saveSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
   // 蓝牙动作
   const handleConnect = async (acceptAll: boolean) => {
     try {
@@ -440,6 +478,23 @@ export function App() {
 
   const handleLaserMeasureAction = () => {
     if (ble.connectionState === 'connected') {
+      if (settings.remoteMode === 'sync-button') {
+        void boschBle
+          .triggerSyncButton(settings.remoteSyncTriggerHex)
+          .then((phase) => {
+            if (phase === 'aimed') {
+              if (settings.vibrateEnabled) vibrateMeasure(30);
+              showToast('激光已开启，瞄准后再按一次测距', 2200);
+            }
+          })
+          .catch((err) => {
+            const error = err as Error;
+            showToast(`远程按键失败：${error.message}`);
+          });
+        return;
+      }
+
+      // raw-legacy 兼容模式（C0 41 开激光 -> C0 40 测距，自动补 +119mm 机身）
       if (settings.twoStepRemoteMeasure && !ble.laserArmed) {
         void boschBle
           .turnLaserOn(settings.laserOnHex)
@@ -890,6 +945,7 @@ export function App() {
             tool={tool}
             defaultColor={settings.defaultColor}
             snapAngleDeg={settings.snapAngleDeg}
+            enableSnapGuide={settings.enableSnapGuide}
             showMagnifier={settings.showMagnifier}
             hideUnitMm={settings.hideUnitMm}
             readOnly={readOnly}
@@ -1014,6 +1070,9 @@ export function App() {
             onQuickAddLabelPreset={(w) =>
               handleQuickAddPreset('customLineLabelPresets', w)
             }
+            onRemoveLabelPreset={(w) =>
+              handleRemovePreset('customLineLabelPresets', w)
+            }
             onConfirm={(valueMm, label) => {
               if (keypadTarget) {
                 const next = annotations.map((a) =>
@@ -1099,10 +1158,17 @@ export function App() {
             onConnect={(acceptAll) => void handleConnect(acceptAll)}
             onReconnect={() => void handleReconnect()}
             onDisconnect={() => boschBle.disconnect()}
+            onForgetDevice={() => boschBle.forgetRememberedDevice()}
             onSimulate={handleSimulate}
             onClearBleLogs={() => boschBle.clearLogs()}
             onOpenDataSafety={() => setDataSafetyModal('backup')}
-            onClose={() => setSettingsOpen(false)}
+            onClose={() => {
+              // 关闭设置弹窗时自动重新加锁设备校准，防止下次误改
+              if (!settings.calibrationLocked) {
+                handleUpdateSettings({ calibrationLocked: true });
+              }
+              setSettingsOpen(false);
+            }}
           />
         </>
       )}
