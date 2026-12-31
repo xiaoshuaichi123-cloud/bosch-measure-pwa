@@ -230,7 +230,7 @@ export async function exportFullBackupZip(
     zipBlob,
     filename,
     'application/zip',
-    '量房标尺 全量备份'
+    '家邦量房 全量备份'
   );
   return { result, backupAt, filename };
 }

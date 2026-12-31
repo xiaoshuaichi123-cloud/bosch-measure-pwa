@@ -1174,7 +1174,7 @@ export function App() {
       <TopBleBar
         title={
           view === 'projects'
-            ? '量房标尺'
+            ? '家邦量房'
             : view === 'detail'
             ? activeProject?.name || '项目详情'
             : activePhoto?.name || '画板标注'
