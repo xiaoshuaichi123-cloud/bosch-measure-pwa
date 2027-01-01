@@ -60,6 +60,14 @@ export interface DrawOptions {
   hideLockIcons?: boolean;
   /** 三段净空校验默认超差阈值 (mm) */
   clearanceToleranceMm?: number;
+  /** 开启「测距后自动跳选下一条空线」时，下一条待测空线 ID */
+  nextAutoTargetId?: string | null;
+  /** 呼吸动画相位 [0..1]，仅 viewport 传入 */
+  pulsePhase?: number;
+  /** 切选/自动跳选到达扩散波纹进度 [0..1]，仅 viewport 传入 */
+  focusRippleProgress?: number | null;
+  /** 局部放大镜内部渲染时禁用背景柔化降权 */
+  disableDimming?: boolean;
 }
 
 function formatLineValue(ann: LineAnnotation, hideUnitMm: boolean): string {
@@ -136,32 +144,52 @@ function drawLockGlyph(
   ctx.restore();
 }
 
-/** 精致手柄（视觉小巧不遮挡，命中仍由 hitTestAnnotations 保持宽裕半径） */
+/** 精致手柄（选中态更醒目，待测空线附带金色脉冲靶环） */
 function drawHandle(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   color: string,
   unit: number,
-  locked: boolean
+  locked: boolean,
+  emphasize = false,
+  isActiveEmpty = false,
+  pulsePhase = 0
 ): void {
   ctx.save();
+  if (isActiveEmpty) {
+    const ringR = (11.5 + 5.5 * pulsePhase) * unit;
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(250, 204, 21, ${(0.9 - 0.52 * pulsePhase).toFixed(3)})`;
+    ctx.lineWidth = (2.1 - 0.7 * pulsePhase) * unit;
+    ctx.stroke();
+  }
+
+  const outerR = (emphasize ? 12 : 9) * unit;
+  const coreR = (emphasize ? 6.6 : 5.5) * unit;
   ctx.beginPath();
-  ctx.arc(x, y, 9 * unit, 0, Math.PI * 2);
-  ctx.fillStyle = locked ? 'rgba(251,191,36,0.2)' : 'rgba(255,255,255,0.16)';
+  ctx.arc(x, y, outerR, 0, Math.PI * 2);
+  ctx.fillStyle = locked
+    ? 'rgba(251,191,36,0.28)'
+    : isActiveEmpty
+    ? `rgba(250,204,21,${(0.24 + 0.2 * pulsePhase).toFixed(3)})`
+    : emphasize
+    ? 'rgba(255,255,255,0.24)'
+    : 'rgba(255,255,255,0.16)';
   ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(x, y, 5.5 * unit, 0, Math.PI * 2);
-  ctx.fillStyle = locked ? '#fbbf24' : color;
+  ctx.arc(x, y, coreR, 0, Math.PI * 2);
+  ctx.fillStyle = locked ? '#fbbf24' : isActiveEmpty ? '#fde047' : color;
   ctx.fill();
-  ctx.lineWidth = 1.8 * unit;
-  ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+  ctx.lineWidth = (emphasize ? 2.2 : 1.8) * unit;
+  ctx.strokeStyle = emphasize && !locked ? 'rgba(255,255,255,0.94)' : 'rgba(0,0,0,0.9)';
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(x, y, 1.8 * unit, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
+  ctx.arc(x, y, (emphasize ? 2.1 : 1.8) * unit, 0, Math.PI * 2);
+  ctx.fillStyle = '#0b0f14';
   ctx.fill();
   ctx.restore();
 }
@@ -209,11 +237,12 @@ export function getLineLabelBounds(
   if (angle < -Math.PI / 2) angle += Math.PI;
 
   const mainText = formatLineValue(ann, hideUnitMm);
+  const minHitW = ann.valueMm === null && !ann.locked ? 64 * unit : 38 * unit;
   const approxTextW = mainText.length * 10.6 * unit;
   const labelW = ann.label ? ann.label.length * 11 * unit : 0;
   const triBadge = getTriSubBadgeText(ann, 'viewport', clearanceToleranceMm);
   const triW = triBadge ? triBadge.text.length * 6.8 * unit : 0;
-  const w = Math.max(approxTextW, labelW, triW, 38 * unit) + 12 * unit;
+  const w = Math.max(approxTextW, labelW, triW, minHitW) + 12 * unit;
   const extraRows = (ann.label ? 1 : 0) + (triBadge ? 1 : 0);
   const h = (24 + extraRows * 14) * unit;
 
@@ -230,6 +259,14 @@ export function getLineLabelBounds(
   return { cx, cy, w, h, angle, offsetAlongNormal };
 }
 
+interface LineVisualState {
+  hasSelection: boolean;
+  isNextAutoTarget: boolean;
+  pulsePhase: number;
+  focusRippleProgress: number | null;
+  disableDimming: boolean;
+}
+
 function drawLineAnnotation(
   ctx: CanvasRenderingContext2D,
   ann: LineAnnotation,
@@ -240,7 +277,8 @@ function drawLineAnnotation(
   mode: 'viewport' | 'export',
   hideUnitMm: boolean,
   hideLockIcons: boolean,
-  clearanceToleranceMm: number
+  clearanceToleranceMm: number,
+  visual: LineVisualState
 ): void {
   const x1 = ann.p1.x * imgW;
   const y1 = ann.p1.y * imgH;
@@ -259,28 +297,48 @@ function drawLineAnnotation(
   const triStats = getTriClearanceStats(ann.triClearance, clearanceToleranceMm);
   const isTriAlert = Boolean(triStats?.isOverTolerance);
   const triBadge = getTriSubBadgeText(ann, mode, clearanceToleranceMm);
+  const isManualStepAdjusted =
+    ann.valueMm !== null && ann.source === 'manual' && Boolean(ann.stepAdjusted);
 
-  // 精细轻薄线条，最大化保留原图细节
-  const lineW = (selected ? 2.4 : 1.75) * unit;
-  const outlineW = lineW + 1.8 * unit;
-  const tickHalf = 7.5 * unit;
-  const arrowLen = Math.min(11.5 * unit, len * 0.28);
-  const arrowHalfW = 3.8 * unit;
+  const isViewport = mode === 'viewport';
+  const isActiveEmpty = isViewport && selected && !ann.locked && ann.valueMm === null;
+  const isNextPreview =
+    isViewport && !selected && visual.isNextAutoTarget && !ann.locked && ann.valueMm === null;
+  const shouldDim =
+    isViewport && !visual.disableDimming && visual.hasSelection && !selected && !isNextPreview;
+  const pulse = visual.pulsePhase;
+
+  // 精细轻薄线条；选中态与待测空线明显加粗并附带光晕，未选中适度降权拉开层次
+  const lineW = (isActiveEmpty ? 3.2 : selected ? 3.0 : isNextPreview ? 2.1 : 1.7) * unit;
+  const outlineW = lineW + (selected ? 2.2 : 1.8) * unit;
+  const tickHalf = (selected ? 9.5 : isNextPreview ? 8.2 : 7.5) * unit;
+  const arrowScale = isActiveEmpty ? 1.22 : selected ? 1.18 : isNextPreview ? 1.06 : 1;
+  const arrowLen = Math.min(11.5 * arrowScale * unit, len * 0.28);
+  const arrowHalfW = 3.8 * arrowScale * unit;
 
   let textAngle = Math.atan2(dy, dx);
   if (textAngle > Math.PI / 2) textAngle -= Math.PI;
   if (textAngle < -Math.PI / 2) textAngle += Math.PI;
 
-  const mainText = formatLineValue(ann, hideUnitMm);
-  const mainFontSize = (selected ? 18 : 17) * unit;
+  const mainText = isActiveEmpty ? '◎ 待测' : formatLineValue(ann, hideUnitMm);
+  const mainFontSize = (isActiveEmpty ? 16.5 : selected ? 19.5 : 17) * unit;
   const subFontSize = 11.5 * unit;
   const triFontSize = 10.2 * unit;
 
   ctx.save();
-  ctx.font = `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+  if (shouldDim) {
+    ctx.globalAlpha = 0.62;
+  }
+
+  ctx.font = isActiveEmpty
+    ? `800 ${mainFontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`
+    : `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
   const textW = ctx.measureText(mainText).width;
-  const canBreakLine = len >= textW + arrowLen * 2 + 18 * unit;
-  const gapHalf = canBreakLine ? textW / 2 + 7 * unit : 0;
+  const showFocusPill = isViewport && selected;
+  const pillPadX = (isActiveEmpty ? 9 : 7.5) * unit;
+  const effectiveLabelW = showFocusPill ? textW + pillPadX * 2 : textW;
+  const canBreakLine = len >= effectiveLabelW + arrowLen * 2 + 16 * unit;
+  const gapHalf = canBreakLine ? effectiveLabelW / 2 + 6 * unit : 0;
 
   const midX = (x1 + x2) / 2;
   const midY = (y1 + y2) / 2;
@@ -308,28 +366,55 @@ function drawLineAnnotation(
     ctx.stroke();
   };
 
-  // 超差预警红光晕 / 选中态外晕
-  if (isTriAlert) {
-    ctx.strokeStyle = 'rgba(244,63,94,0.48)';
-    ctx.lineWidth = outlineW + 3.8 * unit;
+  const activeStrokeColor = isTriAlert
+    ? '#fb7185'
+    : isActiveEmpty
+    ? '#fde047'
+    : isNextPreview
+    ? '#38bdf8'
+    : ann.color;
+
+  // 外晕层：待测空线金色呼吸光晕 / 普通选中双层亮晕 / 下一条天青预告晕 / 超差红晕
+  if (isActiveEmpty) {
+    ctx.strokeStyle = `rgba(250, 204, 21, ${(0.28 + 0.34 * pulse).toFixed(3)})`;
+    ctx.lineWidth = outlineW + (7 + 4.5 * pulse) * unit;
+    drawMainPaths();
+    ctx.strokeStyle = 'rgba(254, 249, 195, 0.72)';
+    ctx.lineWidth = outlineW + 2.4 * unit;
+    drawMainPaths();
+  } else if (isTriAlert) {
+    ctx.strokeStyle = selected ? 'rgba(244,63,94,0.62)' : 'rgba(244,63,94,0.48)';
+    ctx.lineWidth = outlineW + (selected ? 6.2 : 3.8) * unit;
     drawMainPaths();
   } else if (selected) {
-    ctx.strokeStyle = ann.locked ? 'rgba(251,191,36,0.38)' : 'rgba(255,255,255,0.34)';
-    ctx.lineWidth = outlineW + 3.2 * unit;
+    const outerGlow = ann.locked
+      ? 'rgba(251,191,36,0.48)'
+      : isManualStepAdjusted
+      ? 'rgba(248,113,113,0.48)'
+      : 'rgba(56,189,248,0.42)';
+    ctx.strokeStyle = outerGlow;
+    ctx.lineWidth = outlineW + 6.2 * unit;
+    drawMainPaths();
+    ctx.strokeStyle = ann.locked ? 'rgba(254,243,199,0.7)' : 'rgba(255,255,255,0.68)';
+    ctx.lineWidth = outlineW + 2.1 * unit;
+    drawMainPaths();
+  } else if (isNextPreview) {
+    ctx.strokeStyle = 'rgba(56,189,248,0.42)';
+    ctx.lineWidth = outlineW + 4.2 * unit;
     drawMainPaths();
   }
 
   // 1. 细腻黑色外描边
-  ctx.strokeStyle = 'rgba(0,0,0,0.82)';
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
   ctx.lineWidth = outlineW;
   drawMainPaths();
 
-  // 2. 高饱和细线芯
-  ctx.strokeStyle = isTriAlert ? '#fb7185' : ann.color;
+  // 2. 高饱和线芯
+  ctx.strokeStyle = activeStrokeColor;
   ctx.lineWidth = lineW;
   drawMainPaths();
 
-  // 3. 小巧锐利实心箭头
+  // 3. 锐利实心箭头（选中态与待测空线同步放大）
   const drawArrowHead = (tipX: number, tipY: number, dirX: number, dirY: number) => {
     const baseX = tipX - dirX * arrowLen;
     const baseY = tipY - dirY * arrowLen;
@@ -342,22 +427,44 @@ function drawLineAnnotation(
     ctx.lineTo(pLeftX, pLeftY);
     ctx.lineTo(pRightX, pRightY);
     ctx.closePath();
-    ctx.fillStyle = isTriAlert ? '#fb7185' : ann.color;
+    ctx.fillStyle = activeStrokeColor;
     ctx.fill();
     ctx.lineWidth = 1.1 * unit;
-    ctx.strokeStyle = 'rgba(0,0,0,0.82)';
+    ctx.strokeStyle = 'rgba(0,0,0,0.84)';
     ctx.stroke();
   };
 
   drawArrowHead(x1, y1, -ux, -uy);
   drawArrowHead(x2, y2, ux, uy);
 
-  // 4. 无背景高对比度纯黑描边数字
-  const offsetAlongNormal = canBreakLine ? 0 : -15 * unit;
+  // 4. 中心标签（选中态渲染高对比圆角焦点胶囊；下一条空线渲染天青预告微标）
+  const offsetAlongNormal = canBreakLine ? 0 : (showFocusPill ? -20 : -15) * unit;
   const labelNx = -Math.sin(textAngle);
   const labelNy = Math.cos(textAngle);
   const labelCx = midX + labelNx * offsetAlongNormal;
   const labelCy = midY + labelNy * offsetAlongNormal;
+
+  // 切选 / 自动跳选到达波纹（850ms 一次性扩散圆环）
+  if (
+    isViewport &&
+    selected &&
+    visual.focusRippleProgress !== null &&
+    visual.focusRippleProgress >= 0 &&
+    visual.focusRippleProgress < 1
+  ) {
+    const p = visual.focusRippleProgress;
+    const rippleR = (18 + 38 * p) * unit;
+    const rippleAlpha = Math.pow(1 - p, 1.5) * 0.92;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(labelCx, labelCy, rippleR, 0, Math.PI * 2);
+    ctx.strokeStyle = isActiveEmpty
+      ? `rgba(250,204,21,${rippleAlpha.toFixed(3)})`
+      : `rgba(56,189,248,${rippleAlpha.toFixed(3)})`;
+    ctx.lineWidth = (3.4 - 2.0 * p) * unit;
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.save();
   ctx.translate(labelCx, labelCy);
@@ -365,10 +472,48 @@ function drawLineAnnotation(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.font = `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-  const isManualStepAdjusted =
-    ann.valueMm !== null && ann.source === 'manual' && Boolean(ann.stepAdjusted);
-  const mainFill = isTriAlert
+  const mainY =
+    ann.label || triBadge || isNextPreview
+      ? -4.5 * unit
+      : showFocusPill
+      ? 0
+      : 0.5 * unit;
+
+  // 选中态高对比度焦点胶囊底框
+  if (showFocusPill) {
+    const pillW = effectiveLabelW;
+    const pillH = (isActiveEmpty ? 25 : 26) * unit;
+    const pillX = -pillW / 2;
+    const pillY = mainY - pillH / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, pillH / 2);
+    if (isActiveEmpty) {
+      ctx.fillStyle = 'rgba(24, 18, 4, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = `rgba(250, 204, 21, ${(0.78 + 0.22 * pulse).toFixed(3)})`;
+      ctx.lineWidth = (2.1 + 0.5 * pulse) * unit;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(10, 15, 24, 0.84)';
+      ctx.fill();
+      ctx.strokeStyle = ann.locked
+        ? '#fbbf24'
+        : isTriAlert || isManualStepAdjusted
+        ? '#f87171'
+        : 'rgba(255, 255, 255, 0.88)';
+      ctx.lineWidth = 1.8 * unit;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  ctx.font = isActiveEmpty
+    ? `800 ${mainFontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`
+    : `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+  const mainFill = isActiveEmpty
+    ? '#fef08a'
+    : isTriAlert
     ? '#ffe4e6'
     : isManualStepAdjusted
     ? selected
@@ -379,15 +524,14 @@ function drawLineAnnotation(
       ? '#ffffff'
       : ann.color
     : '#fde047';
-  const mainY = ann.label || triBadge ? -4.5 * unit : 0.5 * unit;
-  drawOutlinedText(ctx, mainText, 0, mainY, mainFill, 4.4 * unit);
+  drawOutlinedText(ctx, mainText, 0, mainY, mainFill, (showFocusPill ? 2.8 : 4.4) * unit);
 
-  let nextSubY = mainFontSize * 0.58 + 1 * unit;
+  let nextSubY = (showFocusPill ? mainY + 14.5 * unit : mainFontSize * 0.58 + 1 * unit) + 2.5 * unit;
   if (ann.label && ann.label.trim().length > 0) {
     ctx.font = `700 ${subFontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
     // 可选备注使用与红色明显区分的独立亮青蓝色标记
     drawOutlinedText(ctx, ann.label, 0, nextSubY, '#22d3ee', 3.4 * unit);
-    nextSubY += subFontSize * 1.12;
+    nextSubY += subFontSize * 1.15;
   }
 
   if (triBadge) {
@@ -400,18 +544,61 @@ function drawLineAnnotation(
       triBadge.isAlert ? '#ff6b6b' : '#7dd3fc',
       3.3 * unit
     );
+    nextSubY += triFontSize * 1.25;
+  }
+
+  // 自动跳选预告微标（下一条待测空线）
+  if (isNextPreview) {
+    const tagText = '下一条';
+    const tagFontSize = 10 * unit;
+    ctx.font = `800 ${tagFontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const tagW = ctx.measureText(tagText).width + 10 * unit;
+    const tagH = 14.5 * unit;
+    const tagY = nextSubY + 2.5 * unit;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(-tagW / 2, tagY - tagH / 2, tagW, tagH, tagH / 2);
+    ctx.fillStyle = 'rgba(8, 47, 73, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.3 * unit;
+    ctx.stroke();
+    ctx.fillStyle = '#bae6fd';
+    ctx.fillText(tagText, 0, tagY + 0.5 * unit);
+    ctx.restore();
   }
 
   // 锁定微标（仅编辑画板显示，导出图与阅读模式保持纯净）
-  if (mode === 'viewport' && ann.locked && !hideLockIcons) {
-    drawLockGlyph(ctx, textW / 2 + 10 * unit, mainY - 1 * unit, unit);
+  if (isViewport && ann.locked && !hideLockIcons) {
+    const lockX = (showFocusPill ? effectiveLabelW / 2 : textW / 2) + 10 * unit;
+    drawLockGlyph(ctx, lockX, mainY - 0.5 * unit, unit);
   }
   ctx.restore();
 
-  // 5. 选中态手柄
+  // 5. 选中态手柄（待测空线附带金色脉冲靶环）
   if (selected) {
-    drawHandle(ctx, x1, y1, isTriAlert ? '#fb7185' : ann.color, unit, Boolean(ann.locked));
-    drawHandle(ctx, x2, y2, isTriAlert ? '#fb7185' : ann.color, unit, Boolean(ann.locked));
+    drawHandle(
+      ctx,
+      x1,
+      y1,
+      isTriAlert ? '#fb7185' : ann.color,
+      unit,
+      Boolean(ann.locked),
+      true,
+      isActiveEmpty,
+      pulse
+    );
+    drawHandle(
+      ctx,
+      x2,
+      y2,
+      isTriAlert ? '#fb7185' : ann.color,
+      unit,
+      Boolean(ann.locked),
+      true,
+      isActiveEmpty,
+      pulse
+    );
   }
 
   ctx.restore();
@@ -534,6 +721,12 @@ export function drawAnnotations(
   const hideUnitMm = options.hideUnitMm ?? true;
   const hideLockIcons = options.hideLockIcons ?? false;
   const clearanceToleranceMm = options.clearanceToleranceMm ?? DEFAULT_CLEARANCE_TOLERANCE_MM;
+  const nextAutoTargetId = options.mode === 'viewport' ? options.nextAutoTargetId ?? null : null;
+  const pulsePhase = options.mode === 'viewport' ? options.pulsePhase ?? 0.5 : 0;
+  const focusRippleProgress =
+    options.mode === 'viewport' ? options.focusRippleProgress ?? null : null;
+  const disableDimming = Boolean(options.disableDimming);
+  const hasSelection = options.mode === 'viewport' && Boolean(options.selectedId);
   const unit =
     options.mode === 'export'
       ? Math.max(1.2, Math.max(imgW, imgH) / 900)
@@ -560,12 +753,19 @@ export function drawAnnotations(
     ctx.restore();
   }
 
-  // 非选中元素先画，选中元素置顶绘制
-  const normal = annotations.filter((a) => a.id !== options.selectedId);
+  // 分层绘制：普通未选中 → 下一条自动跳选预告 → 当前选中置顶
+  const normal = annotations.filter(
+    (a) => a.id !== options.selectedId && a.id !== nextAutoTargetId
+  );
+  const nextPreview = nextAutoTargetId
+    ? annotations.filter((a) => a.id === nextAutoTargetId && a.id !== options.selectedId)
+    : [];
   const selected = annotations.filter((a) => a.id === options.selectedId);
 
-  for (const ann of [...normal, ...selected]) {
+  for (const ann of [...normal, ...nextPreview, ...selected]) {
     const isSel = options.mode === 'viewport' && ann.id === options.selectedId;
+    const isNext =
+      options.mode === 'viewport' && !isSel && Boolean(nextAutoTargetId) && ann.id === nextAutoTargetId;
     if (ann.type === 'line') {
       drawLineAnnotation(
         ctx,
@@ -577,12 +777,26 @@ export function drawAnnotations(
         options.mode,
         hideUnitMm,
         hideLockIcons,
-        clearanceToleranceMm
+        clearanceToleranceMm,
+        {
+          hasSelection,
+          isNextAutoTarget: isNext,
+          pulsePhase,
+          focusRippleProgress,
+          disableDimming,
+        }
       );
-    } else if (ann.type === 'rect') {
-      drawRectAnnotation(ctx, ann, imgW, imgH, unit, isSel, options.mode, hideLockIcons);
     } else {
-      drawTextAnnotation(ctx, ann, imgW, imgH, unit, isSel, options.mode, hideLockIcons);
+      ctx.save();
+      if (options.mode === 'viewport' && !disableDimming && hasSelection && !isSel) {
+        ctx.globalAlpha = 0.62;
+      }
+      if (ann.type === 'rect') {
+        drawRectAnnotation(ctx, ann, imgW, imgH, unit, isSel, options.mode, hideLockIcons);
+      } else {
+        drawTextAnnotation(ctx, ann, imgW, imgH, unit, isSel, options.mode, hideLockIcons);
+      }
+      ctx.restore();
     }
   }
 

@@ -50,6 +50,7 @@ interface MeasureCanvasProps {
   showMagnifier: boolean;
   hideUnitMm: boolean;
   clearanceToleranceMm: number;
+  autoAdvanceToNextEmpty?: boolean;
   activeTriSlot: 0 | 1 | 2;
   onActiveTriSlotChange: (slot: 0 | 1 | 2) => void;
   onToggleTriMode: (lineId: string) => void;
@@ -125,6 +126,7 @@ export function MeasureCanvas({
   showMagnifier,
   hideUnitMm,
   clearanceToleranceMm,
+  autoAdvanceToNextEmpty = false,
   activeTriSlot,
   onActiveTriSlotChange,
   onToggleTriMode,
@@ -251,9 +253,24 @@ export function MeasureCanvas({
     }
   }, [selectedId, readOnly, bumpHud]);
 
+  const nextAutoTargetId =
+    !readOnly && autoAdvanceToNextEmpty
+      ? annotations.find(
+          (a) =>
+            a.type === 'line' &&
+            a.id !== selectedId &&
+            !a.locked &&
+            a.valueMm === null
+        )?.id ?? null
+      : null;
+
+  const focusRippleStartRef = useRef<number | null>(null);
+  const prevSelectedIdRef = useRef<string | null>(null);
+
   const stateRef = useRef({
     annotations,
     selectedId,
+    nextAutoTargetId,
     snapHint: null as { axis: 'H' | 'V'; anchor: Point } | null,
     magnifier: null as { screenX: number; screenY: number; pt: Point; color: string } | null,
     showMagnifier,
@@ -263,6 +280,7 @@ export function MeasureCanvas({
   });
   stateRef.current.annotations = annotations;
   stateRef.current.selectedId = selectedId;
+  stateRef.current.nextAutoTargetId = nextAutoTargetId;
   stateRef.current.showMagnifier = showMagnifier;
   stateRef.current.hideUnitMm = hideUnitMm;
   stateRef.current.clearanceToleranceMm = clearanceToleranceMm;
@@ -334,10 +352,25 @@ export function MeasureCanvas({
       ctx.drawImage(img, 0, 0, iw, ih);
     }
 
+    const now = performance.now();
+    const pulsePhase = 0.5 + 0.5 * Math.sin(now / 260);
+    let focusRippleProgress: number | null = null;
+    if (focusRippleStartRef.current !== null && !stateRef.current.readOnly) {
+      const elapsed = now - focusRippleStartRef.current;
+      if (elapsed >= 0 && elapsed < 850) {
+        focusRippleProgress = elapsed / 850;
+      } else if (elapsed >= 850) {
+        focusRippleStartRef.current = null;
+      }
+    }
+
     const listToDraw = draftAnnotationsRef.current ?? stateRef.current.annotations;
     drawAnnotations(ctx, iw, ih, listToDraw, {
       mode: 'viewport',
       selectedId: stateRef.current.readOnly ? null : stateRef.current.selectedId,
+      nextAutoTargetId: stateRef.current.readOnly ? null : stateRef.current.nextAutoTargetId,
+      pulsePhase,
+      focusRippleProgress,
       scale: totalScale,
       snapHint: stateRef.current.readOnly ? null : stateRef.current.snapHint,
       hideUnitMm: stateRef.current.hideUnitMm,
@@ -377,6 +410,9 @@ export function MeasureCanvas({
       drawAnnotations(ctx, iw, ih, listToDraw, {
         mode: 'viewport',
         selectedId: stateRef.current.selectedId,
+        nextAutoTargetId: stateRef.current.nextAutoTargetId,
+        pulsePhase,
+        disableDimming: true,
         scale: magScale,
         snapHint: stateRef.current.snapHint,
         hideUnitMm: stateRef.current.hideUnitMm,
@@ -449,7 +485,76 @@ export function MeasureCanvas({
   useEffect(() => {
     draftAnnotationsRef.current = null;
     scheduleRender();
-  }, [annotations, selectedId, showMagnifier, hideUnitMm, clearanceToleranceMm, readOnly, imgLoaded, scheduleRender]);
+  }, [
+    annotations,
+    selectedId,
+    nextAutoTargetId,
+    showMagnifier,
+    hideUnitMm,
+    clearanceToleranceMm,
+    readOnly,
+    imgLoaded,
+    scheduleRender,
+  ]);
+
+  // 切选或自动跳选到新标线时触发 850ms 到达波纹；选中未锁定空线时持续轻呼吸提示，其余静止零耗电
+  useEffect(() => {
+    if (readOnly) {
+      focusRippleStartRef.current = null;
+      prevSelectedIdRef.current = selectedId;
+      return;
+    }
+    if (selectedId && selectedId !== prevSelectedIdRef.current) {
+      focusRippleStartRef.current = performance.now();
+    } else if (!selectedId) {
+      focusRippleStartRef.current = null;
+    }
+    prevSelectedIdRef.current = selectedId;
+  }, [selectedId, readOnly]);
+
+  const selectedIsActiveEmptyLine =
+    !readOnly &&
+    Boolean(selectedId) &&
+    annotations.some(
+      (a) => a.id === selectedId && a.type === 'line' && !a.locked && a.valueMm === null
+    );
+
+  useEffect(() => {
+    if (readOnly || !selectedId) return;
+    let rafId: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        rafId = null;
+        return;
+      }
+      render();
+      const hasRipple =
+        focusRippleStartRef.current !== null &&
+        performance.now() - focusRippleStartRef.current < 850;
+      if (selectedIsActiveEmptyLine || hasRipple) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        rafId = null;
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && rafId === null && selectedIsActiveEmptyLine) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [readOnly, selectedId, selectedIsActiveEmptyLine, render]);
 
   useEffect(() => {
     const container = containerRef.current;

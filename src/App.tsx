@@ -1364,6 +1364,7 @@ export function App() {
             showMagnifier={settings.showMagnifier}
             hideUnitMm={settings.hideUnitMm}
             clearanceToleranceMm={settings.clearanceToleranceMm}
+            autoAdvanceToNextEmpty={settings.autoAdvanceToNextEmpty}
             activeTriSlot={activeTriSlot}
             onActiveTriSlotChange={setActiveTriSlot}
             onToggleTriMode={handleToggleTriMode}
