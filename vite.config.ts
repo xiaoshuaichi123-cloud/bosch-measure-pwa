@@ -14,7 +14,7 @@ export default defineConfig({
         lang: 'zh-CN',
         name: '家邦量房',
         short_name: '家邦量房',
-        description: '面向室内装修与全屋定制现场量房的拍照标注与 Bosch GLM 50-27 CG 蓝牙测距联动工具',
+        description: '面向室内装修与全屋定制现场量房的拍照标注与博世 GLM / 圆方量尺宝双设备蓝牙测距联动工具',
         theme_color: '#0b0f14',
         background_color: '#0b0f14',
         display: 'standalone',

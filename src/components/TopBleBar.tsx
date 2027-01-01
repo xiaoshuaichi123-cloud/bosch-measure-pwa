@@ -286,7 +286,8 @@ export function TopBleBar({
                 {isConnected ? (
                   <>
                     <div className="px-2 py-1 text-[11px] text-slate-400 border-b border-canvas-border/70">
-                      已连：{ble.deviceName || 'Bosch GLM'}
+                      {ble.activeDriver === 'ildm' ? '圆方量尺宝' : '博世 GLM'} ·{' '}
+                      {ble.deviceName || (ble.activeDriver === 'ildm' ? 'iLDM' : 'Bosch GLM')}
                       {wakeLocked ? ' · 屏幕常亮' : ''}
                     </div>
                     <button
@@ -312,7 +313,7 @@ export function TopBleBar({
                       className="w-full px-3 py-2.5 rounded-lg bg-emerald-500 text-[#052e16] text-xs font-extrabold flex items-center gap-2 active:scale-[0.98]"
                     >
                       <Bluetooth className="w-4 h-4" />
-                      连接 GLM 50-27 CG
+                      连接测距仪（博世 / 圆方）
                     </button>
                     <button
                       type="button"

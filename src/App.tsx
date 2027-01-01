@@ -246,7 +246,7 @@ export function App() {
 
   // 将测距数值写入指定尺寸线（支持普通线 + 三段净空校验 + 纯数字语音 + 超差预警）
   const applyMeasurementToLine = useCallback(
-    (lineId: string, mm: number, source: 'ble' | 'sim') => {
+    (lineId: string, mm: number, source: 'ble' | 'sim', appliedCalibrationMm?: number) => {
       const cur = latestRef.current.annotations;
       const s = latestRef.current.settings;
       const target = cur.find((a) => a.id === lineId && a.type === 'line');
@@ -302,7 +302,12 @@ export function App() {
       applyAnnotations(next, true);
       triggerFeedback(s, mm);
 
-      const cal = s.calibrationOffsetMm;
+      const cal =
+        appliedCalibrationMm !== undefined
+          ? appliedCalibrationMm
+          : boschBle.getSnapshot().activeDriver === 'ildm'
+          ? s.ildmCalibrationOffsetMm
+          : s.calibrationOffsetMm;
       const calHint = cal ? ` (校准${cal > 0 ? `+${cal}` : cal})` : '';
 
       if (s.autoAdvanceToNextEmpty) {
@@ -325,18 +330,22 @@ export function App() {
     [applyAnnotations, showToast]
   );
 
-  // 同步运行参数给 BLE 服务（自动同步指令 / 119mm机身补偿 / 校准固定偏移 / MinMax 策略）
+  // 同步运行参数给 BLE 服务（博世自动同步/119mm机身补偿/校准偏移 + 圆方校准偏移/遥控指令 + MinMax 策略）
   useEffect(() => {
     boschBle.configure({
       autoSyncHex: settings.autoSyncHex,
       remoteBodyOffsetMm: settings.remoteBodyOffsetMm,
       calibrationOffsetMm: settings.calibrationOffsetMm,
+      ildmCalibrationOffsetMm: settings.ildmCalibrationOffsetMm,
+      ildmTriggerHex: settings.ildmTriggerHex,
       preferMinOnMinMaxFrame: settings.preferMinOnMinMaxFrame,
     });
   }, [
     settings.autoSyncHex,
     settings.remoteBodyOffsetMm,
     settings.calibrationOffsetMm,
+    settings.ildmCalibrationOffsetMm,
+    settings.ildmTriggerHex,
     settings.preferMinOnMinMaxFrame,
   ]);
 
@@ -381,7 +390,8 @@ export function App() {
                 applyMeasurementToLine(
                   nextEmpty.id,
                   evt.mm,
-                  evt.protocol === 'SIM' ? 'sim' : 'ble'
+                  evt.protocol === 'SIM' ? 'sim' : 'ble',
+                  evt.calibrationOffsetMm
                 );
                 return;
               }
@@ -390,7 +400,12 @@ export function App() {
             showToast(`当前尺寸已锁定，未覆盖（读数 ${evt.mm} 已暂存顶栏）`, 2600);
             return;
           }
-          applyMeasurementToLine(target.id, evt.mm, evt.protocol === 'SIM' ? 'sim' : 'ble');
+          applyMeasurementToLine(
+            target.id,
+            evt.mm,
+            evt.protocol === 'SIM' ? 'sim' : 'ble',
+            evt.calibrationOffsetMm
+          );
           return;
         }
       }
@@ -548,8 +563,12 @@ export function App() {
   const handleConnect = async (acceptAll: boolean) => {
     primeSpeechSynthesis();
     try {
-      await boschBle.connect(acceptAll, settings.autoSyncHex);
-      showToast('Bosch GLM 50-27 CG 已连接并激活同步');
+      const driver = await boschBle.connect(acceptAll, settings.autoSyncHex);
+      if (driver === 'ildm') {
+        showToast('圆方量尺宝已连接，单击右下角按钮即可测距');
+      } else {
+        showToast('Bosch GLM 已连接并激活同步');
+      }
     } catch (err) {
       const error = err as Error;
       if (error.name !== 'NotFoundError') {
@@ -561,8 +580,8 @@ export function App() {
   const handleReconnect = async () => {
     primeSpeechSynthesis();
     try {
-      await boschBle.reconnect();
-      showToast('蓝牙重连成功');
+      const driver = await boschBle.reconnect();
+      showToast(driver === 'ildm' ? '圆方量尺宝重连成功' : '博世测距仪重连成功');
     } catch (err) {
       const error = err as Error;
       showToast(`重连失败：${error.message}（请先唤醒测距仪）`, 3000);
@@ -669,6 +688,18 @@ export function App() {
   const handleLaserMeasureAction = () => {
     primeSpeechSynthesis();
     if (ble.connectionState === 'connected') {
+      // 圆方量尺宝（iLDM）：单击直接发送 D5 F0 E1 0D 亮红点单次出数
+      if (ble.activeDriver === 'ildm') {
+        if (settings.vibrateEnabled) vibrateMeasure(25);
+        void boschBle
+          .triggerIldmMeasure(settings.ildmTriggerHex)
+          .catch((err) => {
+            const error = err as Error;
+            showToast(`圆方遥控测距失败：${error.message}`);
+          });
+        return;
+      }
+
       if (settings.remoteMode === 'sync-button') {
         void boschBle
           .triggerSyncButton(settings.remoteSyncTriggerHex)
@@ -748,7 +779,12 @@ export function App() {
       handleLockedBlocked('覆盖数值');
       return;
     }
-    applyMeasurementToLine(target.id, last.mm, last.protocol === 'SIM' ? 'sim' : 'ble');
+    applyMeasurementToLine(
+      target.id,
+      last.mm,
+      last.protocol === 'SIM' ? 'sim' : 'ble',
+      last.calibrationOffsetMm
+    );
   };
 
   // 项目管理动作
@@ -965,7 +1001,10 @@ export function App() {
       const result = await exportProjectAsZip(project, setExportProgress, {
         hideUnitMm: settings.hideUnitMm,
         includeDesktopPackage: settings.includeDesktopPackageInZip,
-        calibrationOffsetMm: settings.calibrationOffsetMm,
+        calibrationOffsetMm:
+          ble.activeDriver === 'ildm'
+            ? settings.ildmCalibrationOffsetMm
+            : settings.calibrationOffsetMm,
         clearanceToleranceMm: settings.clearanceToleranceMm,
       });
       setExportProgress(null);
@@ -1179,7 +1218,13 @@ export function App() {
             ? activeProject?.name || '项目详情'
             : activePhoto?.name || '画板标注'
         }
-        subtitle={view === 'projects' ? 'Bosch GLM 50-27 CG' : undefined}
+        subtitle={
+          view === 'projects'
+            ? ble.connectionState === 'connected'
+              ? ble.deviceName || (ble.activeDriver === 'ildm' ? '圆方量尺宝' : 'Bosch GLM')
+              : '博世 GLM / 圆方量尺宝'
+            : undefined
+        }
         photoTitle={view === 'canvas' && activePhoto ? activePhoto.name : undefined}
         checklistSummary={activeChecklistSummary}
         onOpenChecklist={
@@ -1296,10 +1341,13 @@ export function App() {
             bleCanReconnect={ble.canReconnect}
             bleBusy={
               ble.connectionState === 'connecting' ||
-              ble.connectionState === 'reconnecting'
+              ble.connectionState === 'reconnecting' ||
+              ble.ildmMeasuring
             }
-            laserArmed={ble.laserArmed}
-            twoStepRemoteMeasure={settings.twoStepRemoteMeasure}
+            laserArmed={ble.activeDriver === 'ildm' ? false : ble.laserArmed}
+            twoStepRemoteMeasure={
+              ble.activeDriver === 'ildm' ? false : settings.twoStepRemoteMeasure
+            }
             laserFabPos={settings.laserFabPos}
             onLaserFabPosChange={(pos) => handleUpdateSettings({ laserFabPos: pos })}
             onLaserMeasureAction={handleLaserMeasureAction}

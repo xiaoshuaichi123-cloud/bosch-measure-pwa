@@ -90,6 +90,15 @@ export function loadSettings(): AppSettings {
         typeof parsed.calibrationOffsetMm === 'number' && Number.isFinite(parsed.calibrationOffsetMm)
           ? Math.round(parsed.calibrationOffsetMm)
           : 0,
+      ildmCalibrationOffsetMm:
+        typeof parsed.ildmCalibrationOffsetMm === 'number' &&
+        Number.isFinite(parsed.ildmCalibrationOffsetMm)
+          ? Math.round(parsed.ildmCalibrationOffsetMm)
+          : 0,
+      ildmTriggerHex:
+        typeof parsed.ildmTriggerHex === 'string' && parsed.ildmTriggerHex.trim()
+          ? parsed.ildmTriggerHex
+          : DEFAULT_SETTINGS.ildmTriggerHex,
       // 每次启动默认处于加锁状态，防止误改校准值
       calibrationLocked: true,
       laserFabPos:

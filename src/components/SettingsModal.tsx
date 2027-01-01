@@ -18,6 +18,7 @@ import {
 import {
   DEFAULT_AUTO_SYNC_HEX,
   DEFAULT_BODY_OFFSET_MM,
+  DEFAULT_ILDM_TRIGGER_HEX,
   DEFAULT_LASER_OFF_HEX,
   DEFAULT_LASER_ON_HEX,
   DEFAULT_REMOTE_SYNC_HEX,
@@ -195,7 +196,7 @@ export function SettingsModal({
           {/* 蓝牙连接管理 */}
           <section className="space-y-2.5">
             <h4 className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
-              Bosch GLM 50-27 CG 连接
+              测距仪蓝牙连接（博世 GLM / 圆方量尺宝）
             </h4>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -204,7 +205,7 @@ export function SettingsModal({
                 className="h-10 rounded-xl bg-emerald-500 text-[#052e16] text-xs font-extrabold flex items-center justify-center gap-1.5"
               >
                 <Bluetooth className="w-4 h-4" />
-                按博世 UUID 连接
+                自动识别连接
               </button>
               <button
                 type="button"
@@ -237,7 +238,16 @@ export function SettingsModal({
             {ble.rememberedDevice && (
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0b1017] border border-canvas-border text-[11px]">
                 <span className="text-slate-300 truncate">
-                  已记住设备：<strong className="text-emerald-300">{ble.rememberedDevice.name}</strong>（下次自动连接）
+                  已记住设备：
+                  <strong className="text-emerald-300">
+                    {ble.rememberedDevice.driver === 'ildm'
+                      ? '圆方量尺宝'
+                      : ble.rememberedDevice.driver === 'bosch'
+                      ? '博世 GLM'
+                      : '测距仪'}{' '}
+                    · {ble.rememberedDevice.name}
+                  </strong>
+                  （下次自动连接）
                 </span>
                 <button
                   type="button"
@@ -254,7 +264,7 @@ export function SettingsModal({
             )}
           </section>
 
-          {/* 设备校准（加锁保护，防止误改） */}
+          {/* 设备校准（加锁保护，两台设备分别保存固定偏移补偿） */}
           <section className="pt-3 border-t border-canvas-border space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -264,17 +274,17 @@ export function SettingsModal({
                   ) : (
                     <Unlock className="w-3.5 h-3.5 text-emerald-400" />
                   )}
-                  设备校准（固定偏移补偿）
+                  设备校准（按设备独立固定偏移）
                 </h4>
                 <p className="text-[10px] text-slate-400 mt-0.5">
-                  每次测距读数自动叠加该偏移值（mm），关闭设置弹窗后自动重新加锁
+                  连哪把尺子自动生效对应偏移值（mm），关闭设置弹窗后自动重新加锁
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   if (settings.calibrationLocked) {
-                    if (window.confirm('解锁后可修改全局测距校准偏移量，确定解锁吗？')) {
+                    if (window.confirm('解锁后可修改博世 / 圆方测距仪校准偏移量，确定解锁吗？')) {
                       onUpdateSettings({ calibrationLocked: false });
                     }
                   } else {
@@ -302,74 +312,100 @@ export function SettingsModal({
             </div>
 
             <div
-              className={`rounded-xl bg-[#0b1017] border p-2.5 space-y-2 transition-opacity ${
+              className={`rounded-xl bg-[#0b1017] border p-2.5 space-y-3 transition-opacity ${
                 settings.calibrationLocked
                   ? 'border-canvas-border opacity-60'
                   : 'border-emerald-500/55 opacity-100'
               }`}
             >
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">当前固定校准偏移</span>
-                <span className="font-mono text-base font-extrabold text-amber-200">
-                  {settings.calibrationOffsetMm > 0
-                    ? `+${settings.calibrationOffsetMm}`
-                    : settings.calibrationOffsetMm}{' '}
-                  mm
-                </span>
-              </div>
-              <div className="grid grid-cols-[1fr_1fr_76px_1fr_1fr_auto] gap-1">
-                {[-5, -1].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    disabled={settings.calibrationLocked}
-                    onClick={() =>
-                      onUpdateSettings({
-                        calibrationOffsetMm: settings.calibrationOffsetMm + d,
-                      })
+              {(
+                [
+                  {
+                    driver: 'bosch' as const,
+                    label: '博世 GLM 固定偏移',
+                    value: settings.calibrationOffsetMm,
+                    onChange: (v: number) =>
+                      onUpdateSettings({ calibrationOffsetMm: v }),
+                  },
+                  {
+                    driver: 'ildm' as const,
+                    label: '圆方量尺宝固定偏移',
+                    value: settings.ildmCalibrationOffsetMm,
+                    onChange: (v: number) =>
+                      onUpdateSettings({ ildmCalibrationOffsetMm: v }),
+                  },
+                ]
+              ).map((item, idx) => {
+                const isActive =
+                  isConnected && ble.activeDriver === item.driver;
+                return (
+                  <div
+                    key={item.driver}
+                    className={
+                      idx > 0
+                        ? 'pt-2.5 border-t border-canvas-border/60 space-y-2'
+                        : 'space-y-2'
                     }
-                    className="h-9 rounded-lg bg-canvas-elevated border border-canvas-border font-mono text-xs font-bold text-amber-200 disabled:cursor-not-allowed"
                   >
-                    {d}
-                  </button>
-                ))}
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  disabled={settings.calibrationLocked}
-                  value={settings.calibrationOffsetMm}
-                  onChange={(e) => {
-                    const v = parseInt(e.target.value, 10);
-                    onUpdateSettings({
-                      calibrationOffsetMm: Number.isFinite(v) ? v : 0,
-                    });
-                  }}
-                  className="h-9 px-1 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs font-bold text-center text-white disabled:cursor-not-allowed"
-                />
-                {[1, 5].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    disabled={settings.calibrationLocked}
-                    onClick={() =>
-                      onUpdateSettings({
-                        calibrationOffsetMm: settings.calibrationOffsetMm + d,
-                      })
-                    }
-                    className="h-9 rounded-lg bg-canvas-elevated border border-canvas-border font-mono text-xs font-bold text-emerald-300 disabled:cursor-not-allowed"
-                  >
-                    +{d}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={settings.calibrationLocked}
-                  onClick={() => onUpdateSettings({ calibrationOffsetMm: 0 })}
-                  className="h-9 px-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[10px] font-bold text-rose-300 disabled:cursor-not-allowed"
-                >
-                  归零
-                </button>
-              </div>
+                    <div className="flex items-center justify-between text-xs gap-2">
+                      <span className="text-slate-300 flex items-center gap-1.5 font-semibold">
+                        {item.label}
+                        {isActive && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-bold text-emerald-300">
+                            当前连接
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-sm font-extrabold text-amber-200">
+                        {item.value > 0 ? `+${item.value}` : item.value} mm
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-[1fr_1fr_76px_1fr_1fr_auto] gap-1">
+                      {[-5, -1].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          disabled={settings.calibrationLocked}
+                          onClick={() => item.onChange(item.value + d)}
+                          className="h-9 rounded-lg bg-canvas-elevated border border-canvas-border font-mono text-xs font-bold text-amber-200 disabled:cursor-not-allowed"
+                        >
+                          {d}
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        disabled={settings.calibrationLocked}
+                        value={item.value}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          item.onChange(Number.isFinite(v) ? v : 0);
+                        }}
+                        className="h-9 px-1 rounded-lg bg-canvas-bg border border-canvas-border font-mono text-xs font-bold text-center text-white disabled:cursor-not-allowed"
+                      />
+                      {[1, 5].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          disabled={settings.calibrationLocked}
+                          onClick={() => item.onChange(item.value + d)}
+                          className="h-9 rounded-lg bg-canvas-elevated border border-canvas-border font-mono text-xs font-bold text-emerald-300 disabled:cursor-not-allowed"
+                        >
+                          +{d}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={settings.calibrationLocked}
+                        onClick={() => item.onChange(0)}
+                        className="h-9 px-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[10px] font-bold text-rose-300 disabled:cursor-not-allowed"
+                      >
+                        归零
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
 
@@ -379,7 +415,7 @@ export function SettingsModal({
               模拟测距数据（仅无真机调试，非真实激光）
             </h4>
             <p className="text-[11px] text-slate-400">
-              真正的远程激光测距请使用画板右下角绿色大按钮「激光测距」（发送 {settings.remoteTriggerHex} 触发实体测距仪）。
+              真正的远程激光测距请使用画板右下角圆形按钮（博世按设置发 {settings.remoteMode === 'sync-button' ? settings.remoteSyncTriggerHex : settings.remoteTriggerHex}；圆方量尺宝单击直接发 {settings.ildmTriggerHex} 触发单次测距）。
             </p>
             <div className="flex gap-2">
               <button
@@ -904,9 +940,35 @@ export function SettingsModal({
             </button>
           </section>
 
+          {/* 圆方量尺宝（iLDM）协议 */}
+          <section className="space-y-2.5 pt-3 border-t border-canvas-border">
+            <h4 className="text-xs font-bold text-sky-300">圆方量尺宝（iLDM）协议</h4>
+            <div className="rounded-xl bg-[#0b1017] border border-canvas-border px-3 py-2 font-mono text-[11px] text-slate-300 space-y-0.5">
+              <div>Service: <span className="text-emerald-300">0xFFF0</span> · TX: <span className="text-yellow-300">0xFFF1</span> · RX: <span className="text-sky-300">0xFFF2</span></div>
+              <div className="text-[10px] text-slate-400 font-sans">
+                25 字节 D5 F0 … 0D 自动分包拼帧，取 S4 最新实测值，已过滤 0xEFFFFFFF（空）与 0xEFFFFFFE（测量中）
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                遥控测距指令 HEX（默认 {DEFAULT_ILDM_TRIGGER_HEX}）
+              </label>
+              <input
+                type="text"
+                value={settings.ildmTriggerHex}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ildmTriggerHex: e.target.value.toUpperCase(),
+                  })
+                }
+                className="w-full h-9 px-3 rounded-lg bg-canvas-bg border border-sky-500/40 font-mono text-xs text-sky-300 uppercase"
+              />
+            </div>
+          </section>
+
           {/* 远程触发模式与固件自定义 HEX 协议指令 */}
           <section className="space-y-2.5 pt-3 border-t border-canvas-border">
-            <h4 className="text-xs font-bold text-slate-300">远程测距模式与固件指令</h4>
+            <h4 className="text-xs font-bold text-slate-300">博世 GLM 固件指令</h4>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
                 远程测量触发方式

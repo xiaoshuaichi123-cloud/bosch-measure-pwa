@@ -1,5 +1,6 @@
 import type {
   BleConnectionState,
+  BleDeviceDriver,
   BleLogEntry,
   BleMeasurementEvent,
 } from '../types/measure';
@@ -13,6 +14,85 @@ export const DEFAULT_LASER_ON_HEX = 'C0 41 00 96';
 export const DEFAULT_LASER_OFF_HEX = 'C0 42 00 1E';
 export const DEFAULT_BODY_OFFSET_MM = 119;
 
+// 圆方量尺宝（iLDM / 华盛昌公版）BLE 协议常量
+export const ILDM_SERVICE_UUID = 0xfff0;
+export const ILDM_TX_CHAR_UUID = 0xfff1;
+export const ILDM_RX_CHAR_UUID = 0xfff2;
+export const DEFAULT_ILDM_TRIGGER_HEX = 'D5 F0 E1 0D';
+
+const ILDM_FRAME_LENGTH = 25;
+const ILDM_EMPTY_SLOT = 0xefffffff;
+const ILDM_MEASURING_SLOT = 0xeffffffe;
+const ILDM_MAX_VALID_MM = 0xe0000000;
+const ILDM_MEASURE_TIMEOUT_MS = 2500;
+const ILDM_RX_BUFFER_MAX = 512;
+
+export interface IldmParsedPacket {
+  kind: 'valid' | 'measuring' | 'empty';
+  s4: number;
+  frameHex: string;
+}
+
+/**
+ * 纯函数：将圆方量尺宝（iLDM）字节流分包追加到缓冲并提取所有完整 25 字节帧。
+ * - 帧头：D5 F0，帧尾：0D，大端 uint32 槽位 S4 位于 Byte[20..23]（单位 mm）
+ * - 自动过滤空值 0xEFFFFFFF 与测量中过渡帧 0xEFFFFFFE
+ */
+export function parseIldmChunk(
+  buffer: number[],
+  chunk: Uint8Array
+): IldmParsedPacket[] {
+  for (let i = 0; i < chunk.length; i++) {
+    buffer.push(chunk[i]);
+  }
+  if (buffer.length > ILDM_RX_BUFFER_MAX) {
+    buffer.splice(0, buffer.length - ILDM_RX_BUFFER_MAX);
+  }
+
+  const results: IldmParsedPacket[] = [];
+
+  while (buffer.length >= ILDM_FRAME_LENGTH) {
+    const headIdx = buffer.findIndex(
+      (b, idx) => b === 0xd5 && buffer[idx + 1] === 0xf0
+    );
+    if (headIdx === -1) {
+      // 保留最后一个字节，防止 D5 恰好被切在包尾
+      if (buffer.length > 1) {
+        buffer.splice(0, buffer.length - 1);
+      }
+      break;
+    }
+    if (headIdx > 0) {
+      buffer.splice(0, headIdx);
+    }
+    if (buffer.length < ILDM_FRAME_LENGTH) {
+      break;
+    }
+
+    if (buffer[24] !== 0x0d) {
+      buffer.shift();
+      continue;
+    }
+
+    const frame = new Uint8Array(buffer.splice(0, ILDM_FRAME_LENGTH));
+    const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+    const s4 = dv.getUint32(20, false);
+    const frameHex = bytesToHex(frame);
+
+    if (s4 === ILDM_MEASURING_SLOT) {
+      results.push({ kind: 'measuring', s4, frameHex });
+      continue;
+    }
+    if (s4 === ILDM_EMPTY_SLOT || s4 <= 0 || s4 >= ILDM_MAX_VALID_MM) {
+      results.push({ kind: 'empty', s4, frameHex });
+      continue;
+    }
+    results.push({ kind: 'valid', s4, frameHex });
+  }
+
+  return results;
+}
+
 const REMEMBERED_DEVICE_KEY = 'bosch-last-ble-device-v1';
 const LASER_ARMED_TIMEOUT_MS = 45000;
 const SIM_PRESETS_MM = [685, 920, 1250, 1580, 1872, 2140, 2410, 2840, 3260, 3895];
@@ -23,6 +103,7 @@ const AUTO_RECONNECT_DELAY_MS = 3500;
 export interface RememberedBleDevice {
   id: string;
   name: string;
+  driver?: BleDeviceDriver;
   savedAt: number;
 }
 
@@ -32,9 +113,19 @@ export function getRememberedDevice(): RememberedBleDevice | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<RememberedBleDevice>;
     if (typeof parsed.id === 'string' && parsed.id) {
+      const driver: BleDeviceDriver | undefined =
+        parsed.driver === 'bosch' || parsed.driver === 'ildm'
+          ? parsed.driver
+          : undefined;
       return {
         id: parsed.id,
-        name: typeof parsed.name === 'string' && parsed.name ? parsed.name : 'Bosch GLM',
+        name:
+          typeof parsed.name === 'string' && parsed.name
+            ? parsed.name
+            : driver === 'ildm'
+            ? '圆方量尺宝'
+            : 'Bosch GLM',
+        driver,
         savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
       };
     }
@@ -44,11 +135,12 @@ export function getRememberedDevice(): RememberedBleDevice | null {
   }
 }
 
-function saveRememberedDevice(device: BluetoothDevice): void {
+function saveRememberedDevice(device: BluetoothDevice, driver: BleDeviceDriver): void {
   try {
     const rec: RememberedBleDevice = {
       id: device.id,
-      name: device.name || 'Bosch GLM',
+      name: device.name || (driver === 'ildm' ? '圆方量尺宝' : 'Bosch GLM'),
+      driver,
       savedAt: Date.now(),
     };
     localStorage.setItem(REMEMBERED_DEVICE_KEY, JSON.stringify(rec));
@@ -85,11 +177,13 @@ function nowTimeStr(): string {
 
 export interface BoschBleSnapshot {
   connectionState: BleConnectionState;
+  activeDriver: BleDeviceDriver | null;
   deviceName: string;
   rememberedDevice: RememberedBleDevice | null;
   canReconnect: boolean;
   wasUnexpectedDisconnect: boolean;
   laserArmed: boolean;
+  ildmMeasuring: boolean;
   lastHeartbeatAt: number | null;
   lastMeasurement: BleMeasurementEvent | null;
   reconnectAttempt: number;
@@ -103,7 +197,9 @@ type NoticeListener = (notice: { level: 'info' | 'warn'; message: string }) => v
 
 export class BoschBleService {
   private device: BluetoothDevice | null = null;
-  private characteristic: BluetoothRemoteGATTCharacteristic | null = null;
+  private txCharacteristic: BluetoothRemoteGATTCharacteristic | null = null;
+  private rxCharacteristic: BluetoothRemoteGATTCharacteristic | null = null;
+  private activeDriver: BleDeviceDriver | null = null;
   private boundDisconnect = this.handleDisconnect.bind(this);
   private boundNotification = this.handleNotification.bind(this);
   private disconnectBoundDevice: BluetoothDevice | null = null;
@@ -116,6 +212,9 @@ export class BoschBleService {
   private laserArmed = false;
   private laserTimeoutTimer: number | null = null;
   private measureResetTimer: number | null = null;
+  private ildmMeasuring = false;
+  private ildmMeasureTimer: number | null = null;
+  private ildmRxBuffer: number[] = [];
   private lastHeartbeatAt: number | null = null;
   private lastSyncTriggerSentAt = 0;
   private lastMeasurement: BleMeasurementEvent | null = null;
@@ -124,6 +223,8 @@ export class BoschBleService {
   private autoSyncHex = DEFAULT_AUTO_SYNC_HEX;
   private remoteBodyOffsetMm = DEFAULT_BODY_OFFSET_MM;
   private calibrationOffsetMm = 0;
+  private ildmCalibrationOffsetMm = 0;
+  private ildmTriggerHex = DEFAULT_ILDM_TRIGGER_HEX;
   private preferMinOnMinMaxFrame = true;
 
   // 完整帧去重（防止 indication 重传导致重复录入）
@@ -146,11 +247,13 @@ export class BoschBleService {
   getSnapshot(): BoschBleSnapshot {
     return {
       connectionState: this.connectionState,
+      activeDriver: this.activeDriver,
       deviceName: this.deviceName,
       rememberedDevice: this.rememberedDevice,
       canReconnect: Boolean(this.device),
       wasUnexpectedDisconnect: this.wasUnexpectedDisconnect,
       laserArmed: this.laserArmed,
+      ildmMeasuring: this.ildmMeasuring,
       lastHeartbeatAt: this.lastHeartbeatAt,
       lastMeasurement: this.lastMeasurement,
       reconnectAttempt: this.reconnectAttempt,
@@ -183,6 +286,8 @@ export class BoschBleService {
     autoSyncHex?: string;
     remoteBodyOffsetMm?: number;
     calibrationOffsetMm?: number;
+    ildmCalibrationOffsetMm?: number;
+    ildmTriggerHex?: string;
     preferMinOnMinMaxFrame?: boolean;
   }): void {
     if (opts.autoSyncHex?.trim()) {
@@ -193,6 +298,15 @@ export class BoschBleService {
     }
     if (typeof opts.calibrationOffsetMm === 'number' && Number.isFinite(opts.calibrationOffsetMm)) {
       this.calibrationOffsetMm = Math.round(opts.calibrationOffsetMm);
+    }
+    if (
+      typeof opts.ildmCalibrationOffsetMm === 'number' &&
+      Number.isFinite(opts.ildmCalibrationOffsetMm)
+    ) {
+      this.ildmCalibrationOffsetMm = Math.round(opts.ildmCalibrationOffsetMm);
+    }
+    if (opts.ildmTriggerHex?.trim()) {
+      this.ildmTriggerHex = opts.ildmTriggerHex.trim();
     }
     if (typeof opts.preferMinOnMinMaxFrame === 'boolean') {
       this.preferMinOnMinMaxFrame = opts.preferMinOnMinMaxFrame;
@@ -273,6 +387,17 @@ export class BoschBleService {
     }, LASER_ARMED_TIMEOUT_MS);
   }
 
+  private clearIldmMeasuring(emit = false): void {
+    if (this.ildmMeasureTimer !== null) {
+      window.clearTimeout(this.ildmMeasureTimer);
+      this.ildmMeasureTimer = null;
+    }
+    if (this.ildmMeasuring) {
+      this.ildmMeasuring = false;
+      if (emit) this.emitState();
+    }
+  }
+
   private cancelAutoReconnect(): void {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -290,7 +415,8 @@ export class BoschBleService {
     if (
       this.connectionState === 'connected' &&
       this.device?.gatt?.connected &&
-      this.characteristic
+      this.rxCharacteristic &&
+      this.txCharacteristic
     ) {
       return true;
     }
@@ -312,7 +438,7 @@ export class BoschBleService {
       this.connectionState = 'reconnecting';
       this.emitState();
       try {
-        this.pushLog('SYS', `切回前台，尝试恢复 ${this.deviceName || 'Bosch GLM'}...`);
+        this.pushLog('SYS', `切回前台，尝试恢复 ${this.deviceName || '测距仪'}...`);
         await this.attachAndConnectDevice(this.device);
         return true;
       } catch {
@@ -341,13 +467,13 @@ export class BoschBleService {
       const remembered = this.rememberedDevice ?? getRememberedDevice();
       const target =
         (remembered && devices.find((d) => d.id === remembered.id)) ||
-        devices.find((d) => /bosch|glm/i.test(d.name || '')) ||
+        devices.find((d) => /bosch|glm|ildm/i.test(d.name || '')) ||
         devices[0];
 
       if (!target) return false;
 
       this.device = target;
-      this.deviceName = target.name || remembered?.name || 'Bosch GLM';
+      this.deviceName = target.name || remembered?.name || '测距仪';
       this.connectionState = 'reconnecting';
       this.pushLog('SYS', `发现已授权设备：${this.deviceName}，静默尝试直连...`);
       this.emitState();
@@ -368,7 +494,7 @@ export class BoschBleService {
     }
   }
 
-  async connect(acceptAll = false, autoSyncHex?: string): Promise<void> {
+  async connect(acceptAll = false, autoSyncHex?: string): Promise<BleDeviceDriver> {
     if (!this.isSupported() || !navigator.bluetooth) {
       const msg = '当前浏览器不支持 Web Bluetooth（请使用安卓 Chrome 并通过 HTTPS 访问）';
       this.pushLog('ERR', msg);
@@ -387,18 +513,28 @@ export class BoschBleService {
 
     try {
       const options: RequestDeviceOptions = acceptAll
-        ? { acceptAllDevices: true, optionalServices: [BOSCH_SERVICE_UUID] }
+        ? {
+            acceptAllDevices: true,
+            optionalServices: [BOSCH_SERVICE_UUID, ILDM_SERVICE_UUID],
+          }
         : {
-            filters: [{ services: [BOSCH_SERVICE_UUID] }],
-            optionalServices: [BOSCH_SERVICE_UUID],
+            filters: [
+              { services: [BOSCH_SERVICE_UUID] },
+              { services: [ILDM_SERVICE_UUID] },
+              { namePrefix: 'iLDM' },
+              { namePrefix: 'ILDM' },
+            ],
+            optionalServices: [BOSCH_SERVICE_UUID, ILDM_SERVICE_UUID],
           };
 
       this.pushLog(
         'SYS',
-        acceptAll ? '扫描所有附近蓝牙设备...' : '按 Bosch 服务 UUID 扫描设备...'
+        acceptAll
+          ? '扫描所有附近蓝牙设备...'
+          : '自动扫描博世 GLM / 圆方量尺宝 (iLDM)...'
       );
       const device = await navigator.bluetooth.requestDevice(options);
-      await this.attachAndConnectDevice(device);
+      return await this.attachAndConnectDevice(device);
     } catch (err) {
       const error = err as Error;
       this.connectionState = 'disconnected';
@@ -412,9 +548,10 @@ export class BoschBleService {
     }
   }
 
-  private async attachAndConnectDevice(device: BluetoothDevice): Promise<void> {
+  private async attachAndConnectDevice(device: BluetoothDevice): Promise<BleDeviceDriver> {
     if (this.connectInFlight) {
-      return;
+      if (this.activeDriver) return this.activeDriver;
+      throw new Error('正在连接中，请稍候');
     }
     this.connectInFlight = true;
     try {
@@ -431,7 +568,8 @@ export class BoschBleService {
       }
 
       this.device = device;
-      this.deviceName = device.name || this.rememberedDevice?.name || 'Bosch GLM';
+      const fallbackName = this.rememberedDevice?.name || '测距仪';
+      this.deviceName = device.name || fallbackName;
 
       if (this.disconnectBoundDevice !== device) {
         device.addEventListener('gattserverdisconnected', this.boundDisconnect);
@@ -443,48 +581,118 @@ export class BoschBleService {
       }
 
       const server = await device.gatt.connect();
-      const service = await server.getPrimaryService(BOSCH_SERVICE_UUID);
-      const char = await service.getCharacteristic(BOSCH_CHAR_UUID);
+
+      // 按设备名与记忆驱动决定探测顺序，两种协议服务 UUID 互不冲突
+      const preferIldm =
+        /^ildm/i.test(device.name || '') ||
+        (this.rememberedDevice?.id === device.id &&
+          this.rememberedDevice.driver === 'ildm');
+      const probeOrder: BleDeviceDriver[] = preferIldm
+        ? ['ildm', 'bosch']
+        : ['bosch', 'ildm'];
+
+      let matchedDriver: BleDeviceDriver | null = null;
+      let txChar: BluetoothRemoteGATTCharacteristic | null = null;
+      let rxChar: BluetoothRemoteGATTCharacteristic | null = null;
+
+      for (const candidate of probeOrder) {
+        if (candidate === 'ildm') {
+          try {
+            const service = await server.getPrimaryService(ILDM_SERVICE_UUID);
+            const tx = await service.getCharacteristic(ILDM_TX_CHAR_UUID);
+            const rx = await service.getCharacteristic(ILDM_RX_CHAR_UUID);
+            txChar = tx;
+            rxChar = rx;
+            matchedDriver = 'ildm';
+            break;
+          } catch {
+            // 非圆方量尺宝，继续尝试博世
+          }
+        } else {
+          try {
+            const service = await server.getPrimaryService(BOSCH_SERVICE_UUID);
+            const ch = await service.getCharacteristic(BOSCH_CHAR_UUID);
+            txChar = ch;
+            rxChar = ch;
+            matchedDriver = 'bosch';
+            break;
+          } catch {
+            // 非博世 GLM，继续尝试圆方
+          }
+        }
+      }
+
+      if (!matchedDriver || !txChar || !rxChar) {
+        throw new Error('未在所选设备上找到博世 GLM 或圆方量尺宝 (0xFFF0) 测距服务');
+      }
+
+      if (this.rxCharacteristic && this.rxCharacteristic !== rxChar) {
+        try {
+          this.rxCharacteristic.removeEventListener(
+            'characteristicvaluechanged',
+            this.boundNotification
+          );
+        } catch {
+          // 忽略
+        }
+      }
 
       try {
-        char.removeEventListener('characteristicvaluechanged', this.boundNotification);
+        rxChar.removeEventListener('characteristicvaluechanged', this.boundNotification);
       } catch {
         // 忽略
       }
 
-      this.characteristic = char;
-      await char.startNotifications();
-      char.addEventListener('characteristicvaluechanged', this.boundNotification);
+      this.activeDriver = matchedDriver;
+      this.txCharacteristic = txChar;
+      this.rxCharacteristic = rxChar;
+      this.ildmRxBuffer = [];
+      this.clearIldmMeasuring(false);
+      this.clearLaserArmed(false);
+      this.deviceName =
+        device.name || (matchedDriver === 'ildm' ? '圆方量尺宝' : 'Bosch GLM');
 
-      // 记住已成功连接的设备
-      saveRememberedDevice(device);
+      await rxChar.startNotifications();
+      rxChar.addEventListener('characteristicvaluechanged', this.boundNotification);
+
+      // 记住已成功连接的设备及其协议类型
+      saveRememberedDevice(device, matchedDriver);
       this.rememberedDevice = getRememberedDevice();
 
       this.cancelAutoReconnect();
       this.connectionState = 'connected';
       this.reconnectAttempt = 0;
       this.wasUnexpectedDisconnect = false;
-      this.pushLog('SYS', `已连接 ${this.deviceName} 并开启 Notify/Indicate`);
 
-      // 激活自动同步推送（解锁实体测量键与 C0 56 远程按键帧）
-      try {
-        await this.writeHex(this.autoSyncHex, '自动同步握手 (Auto-Sync)');
-      } catch (err) {
-        const error = err as Error;
-        this.pushLog('ERR', `Auto-Sync 握手发送失败: ${error.message}`);
+      if (matchedDriver === 'ildm') {
+        this.pushLog(
+          'SYS',
+          `已连接圆方量尺宝 ${this.deviceName} 并开启 0xFFF2 通知`
+        );
+      } else {
+        this.pushLog('SYS', `已连接 ${this.deviceName} 并开启 Notify/Indicate`);
+        // 博世专属：激活自动同步推送（解锁实体测量键与 C0 56 远程按键帧）
+        try {
+          await this.writeHex(this.autoSyncHex, '自动同步握手 (Auto-Sync)');
+        } catch (err) {
+          const error = err as Error;
+          this.pushLog('ERR', `Auto-Sync 握手发送失败: ${error.message}`);
+        }
       }
       this.emitState();
+      return matchedDriver;
     } finally {
       this.connectInFlight = false;
     }
   }
 
-  async reconnect(): Promise<void> {
+  async reconnect(): Promise<BleDeviceDriver> {
     if (!this.device) {
       throw new Error('尚未连接过设备，请先扫描连接');
     }
     if (this.connectInFlight) {
-      return;
+      if (this.activeDriver) return this.activeDriver;
+      throw new Error('正在重连中，请稍候');
     }
     this.cancelAutoReconnect();
     this.manualDisconnect = false;
@@ -492,8 +700,8 @@ export class BoschBleService {
     this.emitState();
 
     try {
-      this.pushLog('SYS', `正在重连 ${this.deviceName || 'Bosch GLM'}...`);
-      await this.attachAndConnectDevice(this.device);
+      this.pushLog('SYS', `正在重连 ${this.deviceName || '测距仪'}...`);
+      return await this.attachAndConnectDevice(this.device);
     } catch (err) {
       const error = err as Error;
       this.connectionState = 'disconnected';
@@ -510,6 +718,7 @@ export class BoschBleService {
     this.wasUnexpectedDisconnect = false;
     this.reconnectAttempt = 0;
     this.clearLaserArmed(false);
+    this.clearIldmMeasuring(false);
     if (this.device?.gatt?.connected) {
       this.device.gatt.disconnect();
       this.pushLog('SYS', '已主动断开蓝牙连接');
@@ -521,17 +730,21 @@ export class BoschBleService {
   }
 
   private cleanupChar(): void {
-    if (this.characteristic) {
+    if (this.rxCharacteristic) {
       try {
-        this.characteristic.removeEventListener(
+        this.rxCharacteristic.removeEventListener(
           'characteristicvaluechanged',
           this.boundNotification
         );
       } catch {
         // 忽略
       }
-      this.characteristic = null;
     }
+    this.txCharacteristic = null;
+    this.rxCharacteristic = null;
+    this.activeDriver = null;
+    this.ildmRxBuffer = [];
+    this.clearIldmMeasuring(false);
   }
 
   private handleDisconnect(): void {
@@ -589,12 +802,12 @@ export class BoschBleService {
   }
 
   async writeHex(hexStr: string, label = '指令'): Promise<void> {
-    if (!this.characteristic || this.connectionState !== 'connected') {
+    if (!this.txCharacteristic || this.connectionState !== 'connected') {
       throw new Error('蓝牙未连接');
     }
     const bytes = hexToBytes(hexStr);
     const formatted = bytesToHex(bytes);
-    const ch = this.characteristic;
+    const ch = this.txCharacteristic;
 
     if (ch.properties.write && typeof ch.writeValueWithResponse === 'function') {
       try {
@@ -625,6 +838,36 @@ export class BoschBleService {
     }
 
     throw new Error('特征值不支持写入操作');
+  }
+
+  /** 圆方量尺宝（iLDM）：向 0xFFF1 发送 D5 F0 E1 0D 单次触发亮红点测距 */
+  async triggerIldmMeasure(hexStr?: string): Promise<void> {
+    if (
+      this.connectionState !== 'connected' ||
+      this.activeDriver !== 'ildm' ||
+      !this.txCharacteristic
+    ) {
+      throw new Error('圆方量尺宝未连接');
+    }
+    if (this.ildmMeasuring) {
+      return;
+    }
+    this.ildmMeasuring = true;
+    if (this.ildmMeasureTimer !== null) {
+      window.clearTimeout(this.ildmMeasureTimer);
+    }
+    this.ildmMeasureTimer = window.setTimeout(() => {
+      this.ildmMeasureTimer = null;
+      this.clearIldmMeasuring(true);
+    }, ILDM_MEASURE_TIMEOUT_MS);
+    this.emitState();
+
+    try {
+      await this.writeHex(hexStr?.trim() || this.ildmTriggerHex, '圆方遥控测距');
+    } catch (err) {
+      this.clearIldmMeasuring(true);
+      throw err;
+    }
   }
 
   /** 推荐方式：发送 C0 56 01 00 1E 模拟实体测量键（发哔声、亮激光、屏显、按机身基准推送 C0 55） */
@@ -664,7 +907,11 @@ export class BoschBleService {
 
   async turnLaserOff(hexStr = DEFAULT_LASER_OFF_HEX): Promise<void> {
     try {
-      if (this.characteristic && this.connectionState === 'connected') {
+      if (
+        this.txCharacteristic &&
+        this.connectionState === 'connected' &&
+        this.activeDriver === 'bosch'
+      ) {
         await this.writeHex(hexStr, '关闭激光');
       }
     } catch (err) {
@@ -683,12 +930,46 @@ export class BoschBleService {
     }
   }
 
+  private handleIldmNotification(bytes: Uint8Array): void {
+    const packets = parseIldmChunk(this.ildmRxBuffer, bytes);
+    for (const pkt of packets) {
+      if (pkt.kind === 'measuring') {
+        this.pushLog('RX', '圆方测距中过渡帧（已忽略）', pkt.frameHex);
+        continue;
+      }
+      if (pkt.kind === 'empty') {
+        continue;
+      }
+      this.clearIldmMeasuring(false);
+      const calOffset = this.ildmCalibrationOffsetMm;
+      const finalMm = Math.max(0, pkt.s4 + calOffset);
+      this.dispatchMeasurement({
+        mm: finalMm,
+        meters: finalMm / 1000,
+        rawHex: pkt.frameHex,
+        protocol: 'ILDM',
+        driver: 'ildm',
+        timestamp: Date.now(),
+        rawMm: pkt.s4,
+        bodyOffsetAppliedMm: 0,
+        calibrationOffsetMm: calOffset,
+      });
+    }
+  }
+
   private handleNotification(event: Event): void {
     const target = event.target as BluetoothRemoteGATTCharacteristic | null;
     const dv = target?.value;
     if (!dv) return;
 
     const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+
+    // 圆方量尺宝（iLDM）25 字节分包字节流驱动
+    if (this.activeDriver === 'ildm') {
+      this.handleIldmNotification(bytes);
+      return;
+    }
+
     const hex = bytesToHex(bytes);
     const now = Date.now();
 
@@ -790,6 +1071,7 @@ export class BoschBleService {
           meters: finalMm / 1000,
           rawHex: hex,
           protocol: 'C055',
+          driver: 'bosch',
           timestamp: now,
           rawMm,
           bodyOffsetAppliedMm: 0,
@@ -817,6 +1099,7 @@ export class BoschBleService {
           meters: finalMm / 1000,
           rawHex: hex,
           protocol: '0004',
+          driver: 'bosch',
           timestamp: now,
           rawMm,
           bodyOffsetAppliedMm: bodyOffset,
@@ -855,26 +1138,31 @@ export class BoschBleService {
 
   /** 内置模拟器：发送模拟 Min/Max 连续测距帧（用于无真机调试） */
   simulateMinMaxMeasurement(baseMm?: number): BleMeasurementEvent {
+    const calOffset =
+      this.activeDriver === 'ildm'
+        ? this.ildmCalibrationOffsetMm
+        : this.calibrationOffsetMm;
     const base =
       typeof baseMm === 'number' && Number.isFinite(baseMm) && baseMm > 20
         ? Math.round(baseMm)
         : SIM_PRESETS_MM[Math.floor(Math.random() * SIM_PRESETS_MM.length)];
     const rawMin = Math.max(20, base - 8);
     const rawMax = base + 6;
-    const minMm = Math.max(0, rawMin + this.calibrationOffsetMm);
-    const maxMm = Math.max(0, rawMax + this.calibrationOffsetMm);
+    const minMm = Math.max(0, rawMin + calOffset);
+    const maxMm = Math.max(0, rawMax + calOffset);
     const primaryMm = this.preferMinOnMinMaxFrame
       ? minMm
-      : Math.max(0, base + this.calibrationOffsetMm);
+      : Math.max(0, base + calOffset);
     const evt: BleMeasurementEvent = {
       mm: primaryMm,
       meters: primaryMm / 1000,
       rawHex: 'SIM_MINMAX_0A',
       protocol: 'SIM',
+      driver: this.activeDriver ?? undefined,
       timestamp: Date.now(),
       rawMm: this.preferMinOnMinMaxFrame ? rawMin : base,
       bodyOffsetAppliedMm: 0,
-      calibrationOffsetMm: this.calibrationOffsetMm,
+      calibrationOffsetMm: calOffset,
       frameType: 0x0a,
       minMm,
       maxMm,
@@ -885,20 +1173,25 @@ export class BoschBleService {
 
   /** 内置模拟器：发送模拟测距读数用于无真机调试 */
   simulateMeasurement(customMm?: number): BleMeasurementEvent {
+    const calOffset =
+      this.activeDriver === 'ildm'
+        ? this.ildmCalibrationOffsetMm
+        : this.calibrationOffsetMm;
     const rawMm =
       typeof customMm === 'number' && Number.isFinite(customMm) && customMm > 0
         ? Math.round(customMm)
         : SIM_PRESETS_MM[Math.floor(Math.random() * SIM_PRESETS_MM.length)];
-    const finalMm = Math.max(0, rawMm + this.calibrationOffsetMm);
+    const finalMm = Math.max(0, rawMm + calOffset);
     const evt: BleMeasurementEvent = {
       mm: finalMm,
       meters: finalMm / 1000,
       rawHex: 'SIMULATED',
       protocol: 'SIM',
+      driver: this.activeDriver ?? undefined,
       timestamp: Date.now(),
       rawMm,
       bodyOffsetAppliedMm: 0,
-      calibrationOffsetMm: this.calibrationOffsetMm,
+      calibrationOffsetMm: calOffset,
     };
     this.dispatchMeasurement(evt);
     return evt;

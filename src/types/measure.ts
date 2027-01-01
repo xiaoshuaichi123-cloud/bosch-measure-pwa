@@ -133,6 +133,8 @@ export interface TrashSnapshot {
   photos: Array<PhotoItem & { projectName: string }>;
 }
 
+export type BleDeviceDriver = 'bosch' | 'ildm';
+
 export interface AppSettings {
   remoteTriggerHex: string;
   autoSyncHex: string;
@@ -159,8 +161,12 @@ export interface AppSettings {
   remoteSyncTriggerHex: string;
   /** 兼容模式 00 04 前基准帧自动补偿机身长度 (mm，GLM 50-27 CG 为 119mm) */
   remoteBodyOffsetMm: number;
-  /** 设备校准固定偏移量 (mm，正负整数，加锁保护) */
+  /** 设备校准固定偏移量 (mm，博世 GLM，正负整数，加锁保护) */
   calibrationOffsetMm: number;
+  /** 圆方量尺宝（iLDM）校准固定偏移量 (mm，正负整数，加锁保护) */
+  ildmCalibrationOffsetMm: number;
+  /** 圆方量尺宝（iLDM）遥控测距 HEX 指令（默认 D5 F0 E1 0D） */
+  ildmTriggerHex: string;
   /** 设备校准是否已锁定（防止误改） */
   calibrationLocked: boolean;
   /** 开激光 HEX 指令（默认 C0 41 00 96） */
@@ -249,6 +255,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remoteSyncTriggerHex: 'C0 56 01 00 1E',
   remoteBodyOffsetMm: 119,
   calibrationOffsetMm: 0,
+  ildmCalibrationOffsetMm: 0,
+  ildmTriggerHex: 'D5 F0 E1 0D',
   calibrationLocked: true,
   laserOnHex: 'C0 41 00 96',
   laserOffHex: 'C0 42 00 1E',
@@ -311,7 +319,8 @@ export interface BleMeasurementEvent {
   mm: number;
   meters: number;
   rawHex: string;
-  protocol: 'C055' | '0004' | 'SIM';
+  protocol: 'C055' | '0004' | 'ILDM' | 'SIM';
+  driver?: BleDeviceDriver;
   timestamp: number;
   rawMm?: number;
   bodyOffsetAppliedMm?: number;
