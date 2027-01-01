@@ -28,11 +28,13 @@ export function TextNoteModal({
   const vp = useVisualViewport(open);
   const openedAtRef = useRef(0);
   const backdropDownRef = useRef(false);
+  const sawPointerDownSinceOpenRef = useRef(false);
 
   useLayoutEffect(() => {
     if (open) {
       openedAtRef.current = performance.now();
       backdropDownRef.current = false;
+      sawPointerDownSinceOpenRef.current = false;
     }
   }, [open]);
 
@@ -53,6 +55,19 @@ export function TextNoteModal({
     <div
       className="fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center p-3 sm:items-center sm:p-4 overflow-y-auto"
       style={{ top: vp.offsetTop, height: vp.height }}
+      onPointerDownCapture={() => {
+        sawPointerDownSinceOpenRef.current = true;
+      }}
+      onClickCapture={(e) => {
+        if (
+          e.detail !== 0 &&
+          !sawPointerDownSinceOpenRef.current &&
+          performance.now() - openedAtRef.current < 450
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       onPointerDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget;
       }}

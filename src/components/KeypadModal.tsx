@@ -71,19 +71,24 @@ export function KeypadModal({
   const [triSlot, setTriSlot] = useState<0 | 1 | 2>(0);
 
   const vp = useVisualViewport(open);
-  // 防 Ghost Click 护盾：点击画布下方数据抬手后浏览器派发的合成 click 落在下半屏遮罩上时，禁止误关弹窗
+  // 防 Ghost Click 护盾：拦截打开弹窗前画布 pointerup 残留的合成 click（同时覆盖遮罩与弹窗内部「确认填入/关闭/数字键」）
   const openedAtRef = useRef(0);
   const backdropDownRef = useRef(false);
+  const sawPointerDownSinceOpenRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const stepMmRef = useRef(stepMm);
+  stepMmRef.current = stepMm;
 
   useLayoutEffect(() => {
     if (open) {
       openedAtRef.current = performance.now();
       backdropDownRef.current = false;
+      sawPointerDownSinceOpenRef.current = false;
     }
   }, [open]);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       if (triClearance) {
         const norm = normalizeTriSamples(triClearance.samples);
         setTriSamples(norm);
@@ -93,7 +98,8 @@ export function KeypadModal({
         setText(initialValueMm !== null ? String(initialValueMm) : '');
       }
       setLabel(initialLabel || '');
-      setStepInput(String(stepMm > 0 ? stepMm : 10));
+      const latestStep = stepMmRef.current;
+      setStepInput(String(latestStep > 0 ? latestStep : 10));
       setWasStepAdjusted(Boolean(initialStepAdjusted));
       setStepDelta(0);
       setRemarkFocused(false);
@@ -102,7 +108,8 @@ export function KeypadModal({
       setNewPresetDraft('');
       setManagingPresets(false);
     }
-  }, [open, initialValueMm, initialLabel, initialStepAdjusted, stepMm, triClearance, initialTriSlot]);
+    wasOpenRef.current = open;
+  }, [open, initialValueMm, initialLabel, initialStepAdjusted, triClearance, initialTriSlot]);
 
   if (!open) return null;
 
@@ -168,7 +175,8 @@ export function KeypadModal({
   };
 
   const handleAdjust = (delta: number) => {
-    const cur = parseInt(text || '0', 10);
+    const parsedCur = parseInt(text || '0', 10);
+    const cur = Number.isFinite(parsedCur) ? parsedCur : 0;
     const next = Math.max(0, Math.min(999999, cur + delta));
     setText(String(next));
     setStepDelta((d) => d + delta);
@@ -233,6 +241,19 @@ export function KeypadModal({
     <div
       className="fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center p-2.5 sm:items-center sm:p-4 overflow-y-auto"
       style={{ top: vp.offsetTop, height: vp.height }}
+      onPointerDownCapture={() => {
+        sawPointerDownSinceOpenRef.current = true;
+      }}
+      onClickCapture={(e) => {
+        if (
+          e.detail !== 0 &&
+          !sawPointerDownSinceOpenRef.current &&
+          performance.now() - openedAtRef.current < 450
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       onPointerDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget;
       }}
