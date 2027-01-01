@@ -62,6 +62,8 @@ export interface LineAnnotation {
   label?: string;
   color: string;
   source?: 'ble' | 'manual' | 'sim';
+  /** 是否在手动输入时应用过减尺/加尺值（检尺值）调整 */
+  stepAdjusted?: boolean;
   locked?: boolean;
   triClearance?: TriClearanceData;
   updatedAt: number;
@@ -175,6 +177,8 @@ export interface AppSettings {
   laserOffHex: string;
   /** 可拖动圆形激光按钮在画布上的相对位置 */
   laserFabPos: { xPct: number; yPct: number };
+  /** 可拖动「单次扣除机身长度」悬浮按钮在画布上的相对位置 */
+  deductFabPos: { xPct: number; yPct: number };
   /** 自定义文字备注 / 点位候选词 */
   customTextPresets: string[];
   /** 自定义空间命名候选词 */
@@ -235,6 +239,7 @@ export const LINE_LABEL_PRESETS = [
 export const DEFAULT_STEP_PRESETS = [5, 10, 15, 18, 20, 50] as const;
 
 export const DEFAULT_LASER_FAB_POS = { xPct: 0.9, yPct: 0.88 };
+export const DEFAULT_DEDUCT_FAB_POS = { xPct: 0.16, yPct: 0.88 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   remoteTriggerHex: 'C0 40 00 EE',
@@ -261,6 +266,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   laserOnHex: 'C0 41 00 96',
   laserOffHex: 'C0 42 00 1E',
   laserFabPos: { ...DEFAULT_LASER_FAB_POS },
+  deductFabPos: { ...DEFAULT_DEDUCT_FAB_POS },
   customTextPresets: [...TEXT_PRESETS],
   customSpacePresets: [...SPACE_PRESETS],
   customLineLabelPresets: [...LINE_LABEL_PRESETS],

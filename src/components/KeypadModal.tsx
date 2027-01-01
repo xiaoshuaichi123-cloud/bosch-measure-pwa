@@ -13,6 +13,7 @@ interface KeypadModalProps {
   open: boolean;
   initialValueMm: number | null;
   initialLabel?: string;
+  initialStepAdjusted?: boolean;
   stepMm: number;
   stepPresets: number[];
   labelPresets: string[];
@@ -22,8 +23,13 @@ interface KeypadModalProps {
   onStepChange: (step: number) => void;
   onQuickAddLabelPreset?: (word: string) => void;
   onRemoveLabelPreset?: (word: string) => void;
-  onConfirm: (valueMm: number | null, label: string) => void;
-  onConfirmTri?: (tri: TriClearanceData, minMm: number | null, label: string) => void;
+  onConfirm: (valueMm: number | null, label: string, stepAdjusted: boolean) => void;
+  onConfirmTri?: (
+    tri: TriClearanceData,
+    minMm: number | null,
+    label: string,
+    stepAdjusted: boolean
+  ) => void;
   onClose: () => void;
 }
 
@@ -33,6 +39,7 @@ export function KeypadModal({
   open,
   initialValueMm,
   initialLabel = '',
+  initialStepAdjusted = false,
   stepMm,
   stepPresets,
   labelPresets,
@@ -49,6 +56,8 @@ export function KeypadModal({
   const [text, setText] = useState('');
   const [label, setLabel] = useState('');
   const [stepInput, setStepInput] = useState(String(stepMm));
+  const [wasStepAdjusted, setWasStepAdjusted] = useState(false);
+  const [stepDelta, setStepDelta] = useState(0);
   const [remarkFocused, setRemarkFocused] = useState(false);
   const [showPresets, setShowPresets] = useState(false);
   const [addingPreset, setAddingPreset] = useState(false);
@@ -85,13 +94,15 @@ export function KeypadModal({
       }
       setLabel(initialLabel || '');
       setStepInput(String(stepMm > 0 ? stepMm : 10));
+      setWasStepAdjusted(Boolean(initialStepAdjusted));
+      setStepDelta(0);
       setRemarkFocused(false);
       setShowPresets(false);
       setAddingPreset(false);
       setNewPresetDraft('');
       setManagingPresets(false);
     }
-  }, [open, initialValueMm, initialLabel, stepMm, triClearance, initialTriSlot]);
+  }, [open, initialValueMm, initialLabel, initialStepAdjusted, stepMm, triClearance, initialTriSlot]);
 
   if (!open) return null;
 
@@ -160,7 +171,13 @@ export function KeypadModal({
     const cur = parseInt(text || '0', 10);
     const next = Math.max(0, Math.min(999999, cur + delta));
     setText(String(next));
+    setStepDelta((d) => d + delta);
   };
+
+  const hasValueForStep = triClearance
+    ? liveTriSamples.some((v) => v !== null)
+    : text.trim().length > 0;
+  const isStepAdjusted = hasValueForStep && (wasStepAdjusted || stepDelta !== 0);
 
   const handleSubmit = () => {
     if (triClearance && onConfirmTri) {
@@ -179,18 +196,19 @@ export function KeypadModal({
           toleranceMm: triClearance.toleranceMm ?? clearanceToleranceMm,
         },
         stats?.minMm ?? null,
-        label.trim()
+        label.trim(),
+        Boolean(stats?.minMm !== null && (wasStepAdjusted || stepDelta !== 0))
       );
       return;
     }
     const trimmed = text.trim();
     if (!trimmed) {
-      onConfirm(null, label.trim());
+      onConfirm(null, label.trim(), false);
       return;
     }
     const parsed = parseInt(trimmed, 10);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      onConfirm(parsed, label.trim());
+      onConfirm(parsed, label.trim(), wasStepAdjusted || stepDelta !== 0);
     }
   };
 
@@ -289,12 +307,38 @@ export function KeypadModal({
           </div>
         )}
 
-        {/* 读数显示 */}
-        <div className="bg-[#070a0e] border border-emerald-500/40 rounded-xl px-3.5 py-2 mb-2 flex items-baseline justify-between">
-          <span className="font-mono text-3xl font-extrabold text-emerald-400 tabular-nums tracking-tight">
+        {/* 读数显示：已设置减尺值时文字与边框改为红色，未设置保持默认样式 */}
+        <div
+          className={`rounded-xl px-3.5 py-2 mb-2 flex items-baseline justify-between border transition-colors ${
+            isStepAdjusted
+              ? 'bg-red-950/20 border-red-500/75'
+              : 'bg-[#070a0e] border-emerald-500/40'
+          }`}
+        >
+          <span
+            className={`font-mono text-3xl font-extrabold tabular-nums tracking-tight ${
+              isStepAdjusted ? 'text-red-400' : 'text-emerald-400'
+            }`}
+          >
             {text || '0'}
           </span>
-          <span className="font-mono text-xs font-bold text-slate-400">mm</span>
+          <div className="flex items-center gap-1.5">
+            {isStepAdjusted && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWasStepAdjusted(false);
+                  setStepDelta(0);
+                }}
+                className="h-5 px-1.5 rounded bg-red-500/20 border border-red-400/60 text-[10px] font-bold text-red-300 flex items-center gap-0.5 active:scale-95"
+                title="点击取消已减尺标记"
+              >
+                <span>已减尺</span>
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+            <span className="font-mono text-xs font-bold text-slate-400">mm</span>
+          </div>
         </div>
 
         {/* 自定义减尺 / 加尺区 */}
@@ -349,7 +393,11 @@ export function KeypadModal({
               ))}
               <button
                 type="button"
-                onClick={() => setText('')}
+                onClick={() => {
+                  setText('');
+                  setWasStepAdjusted(false);
+                  setStepDelta(0);
+                }}
                 className="ml-auto h-7 px-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px] font-bold shrink-0 active:scale-95"
               >
                 清空
@@ -358,9 +406,14 @@ export function KeypadModal({
           </>
         )}
 
-        {/* 可选备注输入 + 可折叠自定义候选词 */}
+        {/* 可选备注输入：非空时用独立亮青蓝色标记，为空时不显示特殊颜色 */}
         <div className="space-y-1.5 mb-2">
           <div className="flex items-center gap-1.5">
+            {trimmedLabel.length > 0 && (
+              <span className="h-9 px-2 rounded-lg bg-cyan-500/20 border border-cyan-400/60 text-[10px] font-extrabold text-cyan-200 flex items-center shrink-0">
+                备注
+              </span>
+            )}
             <input
               type="text"
               value={label}
@@ -375,7 +428,11 @@ export function KeypadModal({
                 }
               }}
               placeholder="可选备注（如：净宽 / 扣板厚）"
-              className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-canvas-bg border border-canvas-border focus:border-emerald-400 focus:outline-none text-xs text-slate-100 placeholder-slate-500"
+              className={`flex-1 min-w-0 h-9 px-3 rounded-lg border focus:outline-none text-xs placeholder-slate-500 transition-colors ${
+                trimmedLabel.length > 0
+                  ? 'bg-cyan-950/35 border-cyan-400/80 text-cyan-200 focus:border-cyan-300'
+                  : 'bg-canvas-bg border-canvas-border text-slate-100 focus:border-emerald-400'
+              }`}
             />
             <button
               type="button"

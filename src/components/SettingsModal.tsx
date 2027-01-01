@@ -29,6 +29,7 @@ import { speakMeasureDigits } from '../services/feedback';
 import { CLEARANCE_TOLERANCE_PRESETS } from '../utils/clearance';
 import {
   ANNOTATION_COLORS,
+  DEFAULT_DEDUCT_FAB_POS,
   DEFAULT_LASER_FAB_POS,
   DEFAULT_STEP_PRESETS,
   LINE_LABEL_PRESETS,
@@ -931,12 +932,15 @@ export function SettingsModal({
             <button
               type="button"
               onClick={() =>
-                onUpdateSettings({ laserFabPos: { ...DEFAULT_LASER_FAB_POS } })
+                onUpdateSettings({
+                  laserFabPos: { ...DEFAULT_LASER_FAB_POS },
+                  deductFabPos: { ...DEFAULT_DEDUCT_FAB_POS },
+                })
               }
               className="w-full h-9 rounded-lg bg-canvas-surface border border-canvas-border text-[11px] font-bold text-slate-300 flex items-center justify-center gap-1.5 active:scale-95"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              重置圆形测距按钮位置到右下角
+              重置悬浮按钮位置到默认角落
             </button>
           </section>
 

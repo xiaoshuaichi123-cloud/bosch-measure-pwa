@@ -366,8 +366,14 @@ function drawLineAnnotation(
   ctx.textBaseline = 'middle';
 
   ctx.font = `800 ${mainFontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+  const isManualStepAdjusted =
+    ann.valueMm !== null && ann.source === 'manual' && Boolean(ann.stepAdjusted);
   const mainFill = isTriAlert
     ? '#ffe4e6'
+    : isManualStepAdjusted
+    ? selected
+      ? '#ff6b6b'
+      : '#ff4d4f'
     : ann.valueMm !== null
     ? selected
       ? '#ffffff'
@@ -377,9 +383,10 @@ function drawLineAnnotation(
   drawOutlinedText(ctx, mainText, 0, mainY, mainFill, 4.4 * unit);
 
   let nextSubY = mainFontSize * 0.58 + 1 * unit;
-  if (ann.label) {
+  if (ann.label && ann.label.trim().length > 0) {
     ctx.font = `700 ${subFontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
-    drawOutlinedText(ctx, ann.label, 0, nextSubY, '#ffffff', 3.4 * unit);
+    // 可选备注使用与红色明显区分的独立亮青蓝色标记
+    drawOutlinedText(ctx, ann.label, 0, nextSubY, '#22d3ee', 3.4 * unit);
     nextSubY += subFontSize * 1.12;
   }
 

@@ -33,7 +33,7 @@ import {
   playBodyDeductionWarningBeep,
   primeSpeechSynthesis,
   triggerFeedback,
-  vibrateAlert,
+  vibrateDangerAlert,
   vibrateMeasure,
 } from './services/feedback';
 import {
@@ -274,7 +274,9 @@ export function App() {
           s.clearanceToleranceMm,
           source
         );
-        const next = cur.map((a) => (a.id === lineId ? updatedLine : a));
+        const next = cur.map((a) =>
+          a.id === lineId ? { ...updatedLine, stepAdjusted: undefined } : a
+        );
         applyAnnotations(next, true);
         const stats = getTriClearanceStats(
           updatedLine.triClearance,
@@ -307,7 +309,7 @@ export function App() {
 
       const next = cur.map((a) =>
         a.id === lineId && a.type === 'line'
-          ? { ...a, valueMm: mm, source, updatedAt: Date.now() }
+          ? { ...a, valueMm: mm, source, stepAdjusted: undefined, updatedAt: Date.now() }
           : a
       );
       applyAnnotations(next, true);
@@ -782,7 +784,7 @@ export function App() {
     if (armed) {
       playBodyDeductionWarningBeep();
       if (latestRef.current.settings.vibrateEnabled) {
-        vibrateAlert();
+        vibrateDangerAlert();
       }
       showToast(
         `⚠ 下次测量将扣除机身 -${bodyLen}mm（仅生效1次，再点可取消）`,
@@ -1401,6 +1403,8 @@ export function App() {
             deductBodyOnce={ble.deductBodyOnce}
             bodyLengthMm={ble.bodyLengthMm}
             onToggleDeductBodyOnce={handleToggleDeductBodyOnce}
+            deductFabPos={settings.deductFabPos}
+            onDeductFabPosChange={(pos) => handleUpdateSettings({ deductFabPos: pos })}
             laserFabPos={settings.laserFabPos}
             onLaserFabPosChange={(pos) => handleUpdateSettings({ laserFabPos: pos })}
             onLaserMeasureAction={handleLaserMeasureAction}
@@ -1528,6 +1532,7 @@ export function App() {
             open={Boolean(keypadTarget)}
             initialValueMm={keypadTarget?.valueMm ?? null}
             initialLabel={keypadTarget?.label || ''}
+            initialStepAdjusted={Boolean(keypadTarget?.stepAdjusted)}
             stepMm={settings.keypadStepMm}
             stepPresets={settings.customStepPresets}
             labelPresets={settings.customLineLabelPresets}
@@ -1541,7 +1546,7 @@ export function App() {
             onRemoveLabelPreset={(w) =>
               handleRemovePreset('customLineLabelPresets', w)
             }
-            onConfirm={(valueMm, label) => {
+            onConfirm={(valueMm, label, stepAdjusted) => {
               if (keypadTarget) {
                 const next = annotations.map((a) =>
                   a.id === keypadTarget.id && a.type === 'line'
@@ -1550,6 +1555,7 @@ export function App() {
                         valueMm,
                         label: label || undefined,
                         source: 'manual' as const,
+                        stepAdjusted: valueMm !== null && stepAdjusted ? true : undefined,
                         updatedAt: Date.now(),
                       }
                     : a
@@ -1558,7 +1564,7 @@ export function App() {
               }
               setKeypadTarget(null);
             }}
-            onConfirmTri={(tri, minMm, label) => {
+            onConfirmTri={(tri, minMm, label, stepAdjusted) => {
               if (keypadTarget) {
                 const next = annotations.map((a) =>
                   a.id === keypadTarget.id && a.type === 'line'
@@ -1568,6 +1574,7 @@ export function App() {
                         valueMm: minMm,
                         label: label || undefined,
                         source: 'manual' as const,
+                        stepAdjusted: minMm !== null && stepAdjusted ? true : undefined,
                         updatedAt: Date.now(),
                       }
                     : a

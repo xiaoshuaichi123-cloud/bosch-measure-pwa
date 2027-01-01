@@ -307,7 +307,7 @@ export function playAlertDoubleBeep(): void {
   }, 105);
 }
 
-/** 单次扣除机身长度选中警示音（离线合成双音三角波，明显区别于常规提示音） */
+/** 单次扣除机身长度选中危险警报音（离线合成三连工业下扫警报，醒目防误操作） */
 export function playBodyDeductionWarningBeep(): void {
   try {
     const ctx = getAudioContext();
@@ -316,22 +316,51 @@ export function playBodyDeductionWarningBeep(): void {
       void ctx.resume();
     }
     const now = ctx.currentTime;
-    const tones = [
-      { freq: 880, start: 0, dur: 0.075 },
-      { freq: 1480, start: 0.12, dur: 0.11 },
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(3200, now);
+    filter.Q.setValueAtTime(1.2, now);
+    filter.connect(ctx.destination);
+
+    const pulses = [
+      { start: 0, dur: 0.11, fStart: 1180, fEnd: 820 },
+      { start: 0.15, dur: 0.11, fStart: 1180, fEnd: 820 },
+      { start: 0.3, dur: 0.16, fStart: 1320, fEnd: 760 },
     ];
-    for (const t of tones) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(t.freq, now + t.start);
-      gain.gain.setValueAtTime(0.001, now + t.start);
-      gain.gain.exponentialRampToValueAtTime(0.36, now + t.start + 0.009);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + t.start + t.dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + t.start);
-      osc.stop(now + t.start + t.dur + 0.015);
+
+    for (const p of pulses) {
+      const t0 = now + p.start;
+      const t1 = t0 + p.dur;
+
+      // 主声部：锯齿波急促下扫警报
+      const saw = ctx.createOscillator();
+      const sawGain = ctx.createGain();
+      saw.type = 'sawtooth';
+      saw.frequency.setValueAtTime(p.fStart, t0);
+      saw.frequency.exponentialRampToValueAtTime(p.fEnd, t1);
+      sawGain.gain.setValueAtTime(0.001, t0);
+      sawGain.gain.exponentialRampToValueAtTime(0.28, t0 + 0.01);
+      sawGain.gain.setValueAtTime(0.26, Math.max(t0 + 0.012, t1 - 0.018));
+      sawGain.gain.exponentialRampToValueAtTime(0.001, t1);
+      saw.connect(sawGain);
+      sawGain.connect(filter);
+      saw.start(t0);
+      saw.stop(t1 + 0.015);
+
+      // 副声部：轻微失谐方波增强危险警示感
+      const sq = ctx.createOscillator();
+      const sqGain = ctx.createGain();
+      sq.type = 'square';
+      sq.frequency.setValueAtTime(p.fStart + 35, t0);
+      sq.frequency.exponentialRampToValueAtTime(p.fEnd + 35, t1);
+      sqGain.gain.setValueAtTime(0.001, t0);
+      sqGain.gain.exponentialRampToValueAtTime(0.09, t0 + 0.01);
+      sqGain.gain.setValueAtTime(0.08, Math.max(t0 + 0.012, t1 - 0.018));
+      sqGain.gain.exponentialRampToValueAtTime(0.001, t1);
+      sq.connect(sqGain);
+      sqGain.connect(filter);
+      sq.start(t0);
+      sq.stop(t1 + 0.015);
     }
   } catch {
     // 忽略受限环境音频错误
@@ -354,6 +383,17 @@ export function vibrateAlert(): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate([90, 70, 140]);
+    }
+  } catch {
+    // 忽略不支持震动的设备
+  }
+}
+
+/** 触发强三连危险警示震动（用于单次扣除机身长度选中反馈） */
+export function vibrateDangerAlert(): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([80, 45, 80, 45, 140]);
     }
   } catch {
     // 忽略不支持震动的设备

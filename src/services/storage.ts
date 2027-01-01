@@ -107,6 +107,12 @@ export function loadSettings(): AppSettings {
         typeof parsed.laserFabPos.yPct === 'number'
           ? parsed.laserFabPos
           : { ...DEFAULT_SETTINGS.laserFabPos },
+      deductFabPos:
+        parsed.deductFabPos &&
+        typeof parsed.deductFabPos.xPct === 'number' &&
+        typeof parsed.deductFabPos.yPct === 'number'
+          ? parsed.deductFabPos
+          : { ...DEFAULT_SETTINGS.deductFabPos },
       customTextPresets: Array.isArray(parsed.customTextPresets)
         ? parsed.customTextPresets
         : [...DEFAULT_SETTINGS.customTextPresets],
