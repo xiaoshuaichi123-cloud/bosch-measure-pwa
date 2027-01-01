@@ -324,6 +324,7 @@ export interface BleMeasurementEvent {
   timestamp: number;
   rawMm?: number;
   bodyOffsetAppliedMm?: number;
+  bodyDeductedMm?: number;
   calibrationOffsetMm?: number;
   frameType?: number;
   minMm?: number;

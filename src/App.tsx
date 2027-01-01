@@ -30,8 +30,10 @@ import {
 } from './services/exporter';
 import {
   WakeLockController,
+  playBodyDeductionWarningBeep,
   primeSpeechSynthesis,
   triggerFeedback,
+  vibrateAlert,
   vibrateMeasure,
 } from './services/feedback';
 import {
@@ -246,7 +248,13 @@ export function App() {
 
   // 将测距数值写入指定尺寸线（支持普通线 + 三段净空校验 + 纯数字语音 + 超差预警）
   const applyMeasurementToLine = useCallback(
-    (lineId: string, mm: number, source: 'ble' | 'sim', appliedCalibrationMm?: number) => {
+    (
+      lineId: string,
+      mm: number,
+      source: 'ble' | 'sim',
+      appliedCalibrationMm?: number,
+      bodyDeductedMm?: number
+    ) => {
       const cur = latestRef.current.annotations;
       const s = latestRef.current.settings;
       const target = cur.find((a) => a.id === lineId && a.type === 'line');
@@ -280,7 +288,9 @@ export function App() {
         if (stats?.isOverTolerance) {
           triggerFeedback(s, mm, { alert: true });
           showToast(
-            `⚠ 三段极差 ${stats.spreadMm}mm ≥ ${stats.toleranceMm}mm！最小净空 ${stats.minMm}`,
+            `⚠ 三段极差 ${stats.spreadMm}mm ≥ ${stats.toleranceMm}mm！最小净空 ${stats.minMm}${
+              bodyDeductedMm ? ` · 已扣机身-${bodyDeductedMm}` : ''
+            }`,
             3800
           );
         } else {
@@ -289,7 +299,8 @@ export function App() {
             stats && stats.filledCount >= 2 && stats.minMm !== null
               ? ` · 最小 ${stats.minMm}`
               : '';
-          showToast(`已填入「${TRI_SLOT_LABELS[slot]}」段 ${mm}${minInfo}`);
+          const deductHint = bodyDeductedMm ? ` · 已扣机身-${bodyDeductedMm}` : '';
+          showToast(`已填入「${TRI_SLOT_LABELS[slot]}」段 ${mm}${minInfo}${deductHint}`);
         }
         return true;
       }
@@ -309,6 +320,7 @@ export function App() {
           ? s.ildmCalibrationOffsetMm
           : s.calibrationOffsetMm;
       const calHint = cal ? ` (校准${cal > 0 ? `+${cal}` : cal})` : '';
+      const deductHint = bodyDeductedMm ? ` · 已扣机身-${bodyDeductedMm}` : '';
 
       if (s.autoAdvanceToNextEmpty) {
         const nextEmpty = next.find(
@@ -320,11 +332,11 @@ export function App() {
         );
         if (nextEmpty) {
           setSelectedId(nextEmpty.id);
-          showToast(`已填入 ${mm}${calHint}，已跳至下一条空线`);
+          showToast(`已填入 ${mm}${calHint}${deductHint}，已跳至下一条空线`);
           return true;
         }
       }
-      showToast(`已填入 ${mm}${calHint}`);
+      showToast(`已填入 ${mm}${calHint}${deductHint}`);
       return true;
     },
     [applyAnnotations, showToast]
@@ -391,26 +403,38 @@ export function App() {
                   nextEmpty.id,
                   evt.mm,
                   evt.protocol === 'SIM' ? 'sim' : 'ble',
-                  evt.calibrationOffsetMm
+                  evt.calibrationOffsetMm,
+                  evt.bodyDeductedMm
                 );
                 return;
               }
             }
             triggerFeedback(s, evt.mm);
-            showToast(`当前尺寸已锁定，未覆盖（读数 ${evt.mm} 已暂存顶栏）`, 2600);
+            showToast(
+              `当前尺寸已锁定，未覆盖（读数 ${evt.mm} 已暂存顶栏${
+                evt.bodyDeductedMm ? ` · 已扣机身-${evt.bodyDeductedMm}` : ''
+              }）`,
+              2600
+            );
             return;
           }
           applyMeasurementToLine(
             target.id,
             evt.mm,
             evt.protocol === 'SIM' ? 'sim' : 'ble',
-            evt.calibrationOffsetMm
+            evt.calibrationOffsetMm,
+            evt.bodyDeductedMm
           );
           return;
         }
       }
       triggerFeedback(s, evt.mm);
-      showToast(`收到读数 ${evt.mm}（选中未锁定线后点顶栏即可填入）`, 2600);
+      showToast(
+        `收到读数 ${evt.mm}${
+          evt.bodyDeductedMm ? ` · 已扣机身-${evt.bodyDeductedMm}` : ''
+        }（选中未锁定线后点顶栏即可填入）`,
+        2600
+      );
     });
 
     return () => {
@@ -487,6 +511,13 @@ export function App() {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dataBusy, exportProgress]);
+
+  // 离开画板、进入阅读模式或切换照片时自动复位单次扣除机身长度状态
+  useEffect(() => {
+    if (view !== 'canvas' || readOnly) {
+      boschBle.cancelDeductBodyOnce();
+    }
+  }, [view, readOnly, activePhoto?.id]);
 
   // 进入画板自动申请屏幕常亮，离开释放
   useEffect(() => {
@@ -744,6 +775,24 @@ export function App() {
     });
   };
 
+  const handleToggleDeductBodyOnce = useCallback(() => {
+    primeSpeechSynthesis();
+    const armed = boschBle.toggleDeductBodyOnce();
+    const bodyLen = boschBle.getSnapshot().bodyLengthMm;
+    if (armed) {
+      playBodyDeductionWarningBeep();
+      if (latestRef.current.settings.vibrateEnabled) {
+        vibrateAlert();
+      }
+      showToast(
+        `⚠ 下次测量将扣除机身 -${bodyLen}mm（仅生效1次，再点可取消）`,
+        3000
+      );
+    } else {
+      showToast('已取消单次扣除机身长度', 1800);
+    }
+  }, [showToast]);
+
   const handleLockedBlocked = useCallback(
     (actionText: string) => {
       showToast(`该标注已锁定，无法${actionText}（请先点顶部解锁）`, 2400);
@@ -783,7 +832,8 @@ export function App() {
       target.id,
       last.mm,
       last.protocol === 'SIM' ? 'sim' : 'ble',
-      last.calibrationOffsetMm
+      last.calibrationOffsetMm,
+      last.bodyDeductedMm
     );
   };
 
@@ -1348,6 +1398,9 @@ export function App() {
             twoStepRemoteMeasure={
               ble.activeDriver === 'ildm' ? false : settings.twoStepRemoteMeasure
             }
+            deductBodyOnce={ble.deductBodyOnce}
+            bodyLengthMm={ble.bodyLengthMm}
+            onToggleDeductBodyOnce={handleToggleDeductBodyOnce}
             laserFabPos={settings.laserFabPos}
             onLaserFabPosChange={(pos) => handleUpdateSettings({ laserFabPos: pos })}
             onLaserMeasureAction={handleLaserMeasureAction}

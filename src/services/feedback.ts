@@ -307,6 +307,37 @@ export function playAlertDoubleBeep(): void {
   }, 105);
 }
 
+/** 单次扣除机身长度选中警示音（离线合成双音三角波，明显区别于常规提示音） */
+export function playBodyDeductionWarningBeep(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const now = ctx.currentTime;
+    const tones = [
+      { freq: 880, start: 0, dur: 0.075 },
+      { freq: 1480, start: 0.12, dur: 0.11 },
+    ];
+    for (const t of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(t.freq, now + t.start);
+      gain.gain.setValueAtTime(0.001, now + t.start);
+      gain.gain.exponentialRampToValueAtTime(0.36, now + t.start + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + t.start + t.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + t.start);
+      osc.stop(now + t.start + t.dur + 0.015);
+    }
+  } catch {
+    // 忽略受限环境音频错误
+  }
+}
+
 /** 触发手机短震动反馈 */
 export function vibrateMeasure(ms = 80): void {
   try {

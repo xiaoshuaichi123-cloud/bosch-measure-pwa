@@ -13,6 +13,8 @@ export const DEFAULT_REMOTE_SYNC_HEX = 'C0 56 01 00 1E';
 export const DEFAULT_LASER_ON_HEX = 'C0 41 00 96';
 export const DEFAULT_LASER_OFF_HEX = 'C0 42 00 1E';
 export const DEFAULT_BODY_OFFSET_MM = 119;
+export const BOSCH_BODY_LENGTH_MM = 119;
+export const ILDM_BODY_LENGTH_MM = 136;
 
 // 圆方量尺宝（iLDM / 华盛昌公版）BLE 协议常量
 export const ILDM_SERVICE_UUID = 0xfff0;
@@ -184,6 +186,8 @@ export interface BoschBleSnapshot {
   wasUnexpectedDisconnect: boolean;
   laserArmed: boolean;
   ildmMeasuring: boolean;
+  deductBodyOnce: boolean;
+  bodyLengthMm: number;
   lastHeartbeatAt: number | null;
   lastMeasurement: BleMeasurementEvent | null;
   reconnectAttempt: number;
@@ -215,6 +219,7 @@ export class BoschBleService {
   private ildmMeasuring = false;
   private ildmMeasureTimer: number | null = null;
   private ildmRxBuffer: number[] = [];
+  private deductBodyOnce = false;
   private lastHeartbeatAt: number | null = null;
   private lastSyncTriggerSentAt = 0;
   private lastMeasurement: BleMeasurementEvent | null = null;
@@ -244,6 +249,11 @@ export class BoschBleService {
     return typeof navigator !== 'undefined' && Boolean(navigator.bluetooth);
   }
 
+  getBodyLengthMm(driver?: BleDeviceDriver | null): number {
+    const resolved = driver ?? this.activeDriver ?? this.rememberedDevice?.driver;
+    return resolved === 'ildm' ? ILDM_BODY_LENGTH_MM : BOSCH_BODY_LENGTH_MM;
+  }
+
   getSnapshot(): BoschBleSnapshot {
     return {
       connectionState: this.connectionState,
@@ -254,11 +264,45 @@ export class BoschBleService {
       wasUnexpectedDisconnect: this.wasUnexpectedDisconnect,
       laserArmed: this.laserArmed,
       ildmMeasuring: this.ildmMeasuring,
+      deductBodyOnce: this.deductBodyOnce,
+      bodyLengthMm: this.getBodyLengthMm(),
       lastHeartbeatAt: this.lastHeartbeatAt,
       lastMeasurement: this.lastMeasurement,
       reconnectAttempt: this.reconnectAttempt,
       logs: [...this.logs],
     };
+  }
+
+  /** 单次扣除机身长度开关：仅在 false ↔ true 间切换，绝不叠加扣减或转为持续模式 */
+  toggleDeductBodyOnce(): boolean {
+    if (this.deductBodyOnce) {
+      this.deductBodyOnce = false;
+      this.pushLog('SYS', '已取消单次扣除机身长度');
+      this.emitState();
+      return false;
+    }
+    this.deductBodyOnce = true;
+    this.pushLog(
+      'SYS',
+      `已开启单次扣除机身长度 (-${this.getBodyLengthMm()}mm)，仅对下一次测量生效`
+    );
+    this.emitState();
+    return true;
+  }
+
+  /** 复位单次扣除机身长度状态（在测量失败、取消、断连、切换设备/照片等场景自动调用） */
+  cancelDeductBodyOnce(reason?: string, notifyWarn = false): void {
+    if (!this.deductBodyOnce) {
+      return;
+    }
+    this.deductBodyOnce = false;
+    if (reason) {
+      this.pushLog('SYS', reason);
+      if (notifyWarn) {
+        this.emitNotice('warn', reason);
+      }
+    }
+    this.emitState();
   }
 
   subscribeState(cb: Listener): () => void {
@@ -382,6 +426,7 @@ export class BoschBleService {
       if (this.laserArmed) {
         this.laserArmed = false;
         this.pushLog('SYS', '激光瞄准状态已自动超时复位');
+        this.cancelDeductBodyOnce('激光瞄准超时，已自动复位单次扣机身', true);
         this.emitState();
       }
     }, LASER_ARMED_TIMEOUT_MS);
@@ -649,6 +694,7 @@ export class BoschBleService {
       this.ildmRxBuffer = [];
       this.clearIldmMeasuring(false);
       this.clearLaserArmed(false);
+      this.cancelDeductBodyOnce();
       this.deviceName =
         device.name || (matchedDriver === 'ildm' ? '圆方量尺宝' : 'Bosch GLM');
 
@@ -719,6 +765,7 @@ export class BoschBleService {
     this.reconnectAttempt = 0;
     this.clearLaserArmed(false);
     this.clearIldmMeasuring(false);
+    this.cancelDeductBodyOnce('已断开连接，自动复位单次扣机身');
     if (this.device?.gatt?.connected) {
       this.device.gatt.disconnect();
       this.pushLog('SYS', '已主动断开蓝牙连接');
@@ -754,11 +801,13 @@ export class BoschBleService {
 
     if (this.manualDisconnect) {
       this.wasUnexpectedDisconnect = false;
+      this.cancelDeductBodyOnce('已断开连接，自动复位单次扣机身');
       this.emitState();
       return;
     }
 
     this.wasUnexpectedDisconnect = true;
+    this.cancelDeductBodyOnce('连接中断，已自动复位单次扣机身', true);
     this.pushLog('SYS', '设备已休眠或意外断开，可点顶部“一键重连”');
     this.emitState();
     this.scheduleAutoReconnect();
@@ -859,6 +908,7 @@ export class BoschBleService {
     this.ildmMeasureTimer = window.setTimeout(() => {
       this.ildmMeasureTimer = null;
       this.clearIldmMeasuring(true);
+      this.cancelDeductBodyOnce('圆方测距超时或失败，已自动复位单次扣机身', true);
     }, ILDM_MEASURE_TIMEOUT_MS);
     this.emitState();
 
@@ -866,6 +916,7 @@ export class BoschBleService {
       await this.writeHex(hexStr?.trim() || this.ildmTriggerHex, '圆方遥控测距');
     } catch (err) {
       this.clearIldmMeasuring(true);
+      this.cancelDeductBodyOnce('圆方测距指令失败，已自动复位单次扣机身');
       throw err;
     }
   }
@@ -874,10 +925,15 @@ export class BoschBleService {
   async triggerSyncButton(hexStr = DEFAULT_REMOTE_SYNC_HEX): Promise<'aimed' | 'measuring'> {
     this.lastSyncTriggerSentAt = Date.now();
     const wasArmed = this.laserArmed;
-    await this.writeHex(
-      hexStr,
-      wasArmed ? '模拟测量键(测距出数)' : '模拟测量键(开激光瞄准)'
-    );
+    try {
+      await this.writeHex(
+        hexStr,
+        wasArmed ? '模拟测量键(测距出数)' : '模拟测量键(开激光瞄准)'
+      );
+    } catch (err) {
+      this.cancelDeductBodyOnce('测距指令发送失败，已自动复位单次扣机身');
+      throw err;
+    }
 
     if (!wasArmed) {
       this.laserArmed = true;
@@ -893,12 +949,18 @@ export class BoschBleService {
     this.measureResetTimer = window.setTimeout(() => {
       this.measureResetTimer = null;
       this.clearLaserArmed(true);
+      this.cancelDeductBodyOnce('测距超时，已自动复位单次扣机身', true);
     }, 2500);
     return 'measuring';
   }
 
   async turnLaserOn(hexStr = DEFAULT_LASER_ON_HEX): Promise<void> {
-    await this.writeHex(hexStr, '开启激光瞄准');
+    try {
+      await this.writeHex(hexStr, '开启激光瞄准');
+    } catch (err) {
+      this.cancelDeductBodyOnce('开激光失败，已自动复位单次扣机身');
+      throw err;
+    }
     this.clearLaserArmed(false);
     this.laserArmed = true;
     this.armLaserTimeout();
@@ -919,12 +981,16 @@ export class BoschBleService {
       this.pushLog('ERR', `关闭激光指令失败: ${error.message}`);
     } finally {
       this.clearLaserArmed(true);
+      this.cancelDeductBodyOnce('已取消激光测距，自动复位单次扣机身');
     }
   }
 
   async triggerRemoteMeasure(hexStr = DEFAULT_REMOTE_TRIGGER_HEX): Promise<void> {
     try {
       await this.writeHex(hexStr, '远程单次测距(兼容)');
+    } catch (err) {
+      this.cancelDeductBodyOnce('远程测距失败，已自动复位单次扣机身');
+      throw err;
     } finally {
       this.clearLaserArmed(true);
     }
@@ -938,6 +1004,8 @@ export class BoschBleService {
         continue;
       }
       if (pkt.kind === 'empty') {
+        this.clearIldmMeasuring(false);
+        this.cancelDeductBodyOnce('圆方测距无效或已取消，自动复位单次扣机身', true);
         continue;
       }
       this.clearIldmMeasuring(false);
@@ -987,6 +1055,7 @@ export class BoschBleService {
         this.pushLog('ERR', `设备拒绝了远程按键指令 (status=0x${status.toString(16).toUpperCase()})，可在设置切换兼容模式`, hex);
         this.emitNotice('warn', '当前固件可能不支持 C0 56 模拟按键，请在设置中切换为「底层静音兼容 (+119mm)」');
         this.clearLaserArmed(true);
+        this.cancelDeductBodyOnce();
         return;
       }
       if (status === 0 && bytes[1] === 0x00) {
@@ -1014,6 +1083,7 @@ export class BoschBleService {
       // 测量失败
       if (frameType === 0xfe) {
         this.clearLaserArmed(true);
+        this.cancelDeductBodyOnce();
         this.pushLog('ERR', '测量失败（距离过近/过远或信号不足）', hex);
         this.emitNotice('warn', '测距失败：请检查目标距离与反射面');
         return;
@@ -1082,6 +1152,7 @@ export class BoschBleService {
         });
       } else {
         this.pushLog('RX', `收到 C0 55 帧(type=0x${frameType.toString(16)}) 距离越界: ${val1}`, hex);
+        this.cancelDeductBodyOnce('测距结果越界，已自动复位单次扣机身', true);
       }
       return;
     }
@@ -1107,6 +1178,7 @@ export class BoschBleService {
         });
       } else {
         this.pushLog('RX', `收到 00 04 帧但距离越界: ${rawMeters}`, hex);
+        this.cancelDeductBodyOnce('测距结果越界，已自动复位单次扣机身', true);
       }
       return;
     }
@@ -1116,23 +1188,55 @@ export class BoschBleService {
 
   private dispatchMeasurement(evt: BleMeasurementEvent): void {
     this.clearLaserArmed(false);
-    this.lastMeasurement = evt;
-    const offsetDetails: string[] = [];
-    if (evt.bodyOffsetAppliedMm) {
-      offsetDetails.push(`机身+${evt.bodyOffsetAppliedMm}`);
+    let finalEvt = evt;
+    if (this.deductBodyOnce) {
+      this.deductBodyOnce = false;
+      const deductMm = this.getBodyLengthMm(evt.driver);
+      const rawBeforeDeduct = evt.mm;
+      const adjustedMm = Math.max(0, rawBeforeDeduct - deductMm);
+      const adjustedMinMm =
+        evt.minMm !== undefined ? Math.max(0, evt.minMm - deductMm) : undefined;
+      const adjustedMaxMm =
+        evt.maxMm !== undefined ? Math.max(0, evt.maxMm - deductMm) : undefined;
+      finalEvt = {
+        ...evt,
+        mm: adjustedMm,
+        meters: adjustedMm / 1000,
+        bodyDeductedMm: deductMm,
+        ...(adjustedMinMm !== undefined ? { minMm: adjustedMinMm } : {}),
+        ...(adjustedMaxMm !== undefined ? { maxMm: adjustedMaxMm } : {}),
+      };
+      if (rawBeforeDeduct < deductMm) {
+        this.emitNotice(
+          'warn',
+          `实测 ${rawBeforeDeduct}mm 小于机身长度 ${deductMm}mm，已归零并自动复位单次扣机身`
+        );
+      }
     }
-    if (evt.calibrationOffsetMm) {
-      const s = evt.calibrationOffsetMm > 0 ? `+${evt.calibrationOffsetMm}` : `${evt.calibrationOffsetMm}`;
+
+    this.lastMeasurement = finalEvt;
+    const offsetDetails: string[] = [];
+    if (finalEvt.bodyOffsetAppliedMm) {
+      offsetDetails.push(`机身+${finalEvt.bodyOffsetAppliedMm}`);
+    }
+    if (finalEvt.bodyDeductedMm) {
+      offsetDetails.push(`单次扣机身-${finalEvt.bodyDeductedMm}`);
+    }
+    if (finalEvt.calibrationOffsetMm) {
+      const s =
+        finalEvt.calibrationOffsetMm > 0
+          ? `+${finalEvt.calibrationOffsetMm}`
+          : `${finalEvt.calibrationOffsetMm}`;
       offsetDetails.push(`校准${s}`);
     }
     const suffix = offsetDetails.length > 0 ? ` [${offsetDetails.join(', ')}]` : '';
-    const isMinMax = evt.minMm !== undefined && evt.maxMm !== undefined;
-    const tag = isMinMax ? `${evt.protocol}/MinMax` : evt.protocol;
+    const isMinMax = finalEvt.minMm !== undefined && finalEvt.maxMm !== undefined;
+    const tag = isMinMax ? `${finalEvt.protocol}/MinMax` : finalEvt.protocol;
     const msg = isMinMax
-      ? `[${tag}] 主:${evt.mm} (最小:${evt.minMm} / 最大:${evt.maxMm})${suffix}`
-      : `[${tag}] ${evt.mm} mm (原${evt.rawMm ?? evt.mm}mm)${suffix}`;
-    this.pushLog('RX', msg, evt.rawHex);
-    this.measurementListeners.forEach((cb) => cb(evt));
+      ? `[${tag}] 主:${finalEvt.mm} (最小:${finalEvt.minMm} / 最大:${finalEvt.maxMm})${suffix}`
+      : `[${tag}] ${finalEvt.mm} mm (原${finalEvt.rawMm ?? finalEvt.mm}mm)${suffix}`;
+    this.pushLog('RX', msg, finalEvt.rawHex);
+    this.measurementListeners.forEach((cb) => cb(finalEvt));
     this.emitState();
   }
 

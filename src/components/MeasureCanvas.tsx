@@ -65,6 +65,9 @@ interface MeasureCanvasProps {
   bleBusy: boolean;
   laserArmed: boolean;
   twoStepRemoteMeasure: boolean;
+  deductBodyOnce: boolean;
+  bodyLengthMm: number;
+  onToggleDeductBodyOnce: () => void;
   laserFabPos: { xPct: number; yPct: number };
   onLaserFabPosChange: (pos: { xPct: number; yPct: number }) => void;
   onLaserMeasureAction: () => void;
@@ -128,6 +131,9 @@ export function MeasureCanvas({
   bleBusy,
   laserArmed,
   twoStepRemoteMeasure,
+  deductBodyOnce,
+  bodyLengthMm,
+  onToggleDeductBodyOnce,
   laserFabPos,
   onLaserFabPosChange,
   onLaserMeasureAction,
@@ -1292,37 +1298,144 @@ export function MeasureCanvas({
         </div>
       )}
 
-      {/* Min/Max 连续帧快捷选值胶囊 */}
-      {!readOnly &&
-        recentMinMax &&
-        recentMinMax.minMm !== undefined &&
-        recentMinMax.maxMm !== undefined && (
-          <div className="absolute left-2 bottom-9 z-20 flex items-center gap-1 px-2 py-1 rounded-full bg-[#0e141d]/92 border border-sky-400/50 shadow-xl backdrop-blur-md">
-            <span className="text-[10px] font-bold text-sky-300 mr-0.5">极值</span>
-            <button
-              type="button"
-              onClick={() => onApplyMinMaxValue(recentMinMax.minMm as number)}
-              className="h-6 px-2 rounded-full bg-emerald-500/25 border border-emerald-400/55 font-mono text-[10px] font-extrabold text-emerald-200 active:scale-95"
+      {/* 左下角：单次扣除机身长度警示按钮 + 可选极值提示胶囊（垂直排布互不遮挡） */}
+      {!readOnly && (
+        <div className="absolute left-2 bottom-9 z-20 flex flex-col items-start gap-1.5">
+          {recentMinMax &&
+            recentMinMax.minMm !== undefined &&
+            recentMinMax.maxMm !== undefined && (
+              <div className="flex items-center gap-1 px-2 py-1 rounded-full bg-[#0e141d]/92 border border-sky-400/50 shadow-xl backdrop-blur-md">
+                <span className="text-[10px] font-bold text-sky-300 mr-0.5">极值</span>
+                <button
+                  type="button"
+                  onClick={() => onApplyMinMaxValue(recentMinMax.minMm as number)}
+                  className="h-6 px-2 rounded-full bg-emerald-500/25 border border-emerald-400/55 font-mono text-[10px] font-extrabold text-emerald-200 active:scale-95"
+                >
+                  最小 {recentMinMax.minMm}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApplyMinMaxValue(recentMinMax.maxMm as number)}
+                  className="h-6 px-2 rounded-full bg-amber-500/20 border border-amber-400/55 font-mono text-[10px] font-extrabold text-amber-200 active:scale-95"
+                >
+                  最大 {recentMinMax.maxMm}
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissMinMax}
+                  className="w-5 h-5 rounded-full text-slate-400 flex items-center justify-center"
+                  aria-label="关闭极值提示"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+          <button
+            type="button"
+            aria-pressed={deductBodyOnce}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleDeductBodyOnce();
+            }}
+            className={`h-10 px-2.5 rounded-xl border-2 flex items-center gap-1.5 shadow-lg backdrop-blur-sm select-none active:scale-95 transition-all ${
+              deductBodyOnce
+                ? 'bg-gradient-to-r from-red-600 to-orange-500 border-yellow-300 text-white shadow-[0_0_20px_rgba(239,68,68,0.65)] ring-2 ring-red-400/60 animate-pulse'
+                : 'bg-amber-950/85 border-amber-400/90 text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.3)] hover:bg-amber-900/90'
+            }`}
+            title={
+              deductBodyOnce
+                ? `已开启：仅下一次测量自动扣除机身长度 ${bodyLengthMm}mm，再点取消`
+                : `单次扣除机身长度：仅下一次测量减去 ${bodyLengthMm}mm（用于切换前基准点测量小尺寸）`
+            }
+            aria-label={
+              deductBodyOnce
+                ? `已选中单次扣除机身长度 ${bodyLengthMm} 毫米，再点取消`
+                : `单次扣除机身长度 ${bodyLengthMm} 毫米`
+            }
+          >
+            {/* 定制图标：左侧虚线被扣除机身 + 中间粗实线前基准面 + 右侧激光测距箭头 */}
+            <svg
+              viewBox="0 0 24 24"
+              className="w-5 h-5 shrink-0"
+              fill="none"
+              aria-hidden="true"
             >
-              最小 {recentMinMax.minMm}
-            </button>
-            <button
-              type="button"
-              onClick={() => onApplyMinMaxValue(recentMinMax.maxMm as number)}
-              className="h-6 px-2 rounded-full bg-amber-500/20 border border-amber-400/55 font-mono text-[10px] font-extrabold text-amber-200 active:scale-95"
-            >
-              最大 {recentMinMax.maxMm}
-            </button>
-            <button
-              type="button"
-              onClick={onDismissMinMax}
-              className="w-5 h-5 rounded-full text-slate-400 flex items-center justify-center"
-              aria-label="关闭极值提示"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+              {/* 被扣除的机身轮廓（虚线） */}
+              <rect
+                x="2"
+                y="8"
+                width="8"
+                height="8"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeDasharray="2 1.6"
+                opacity="0.85"
+              />
+              {/* 机身斜线扣除标记 */}
+              <line
+                x1="3.4"
+                y1="14.6"
+                x2="8.6"
+                y2="9.4"
+                stroke={deductBodyOnce ? '#fef08a' : '#f87171'}
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+              {/* 前基准面竖线 */}
+              <line
+                x1="12"
+                y1="4"
+                x2="12"
+                y2="20"
+                stroke={deductBodyOnce ? '#fef08a' : '#fbbf24'}
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+              {/* 从前基准面向右射出的测距箭头 */}
+              <line
+                x1="13.5"
+                y1="12"
+                x2="21.5"
+                y2="12"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+              <polyline
+                points="18.2,8.8 21.6,12 18.2,15.2"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+
+            {deductBodyOnce ? (
+              <span className="flex items-center gap-1 leading-none">
+                <AlertTriangle className="w-3.5 h-3.5 text-yellow-200 shrink-0" />
+                <span className="text-[11px] font-extrabold tracking-tight">
+                  下次扣机身
+                </span>
+                <span className="font-mono text-xs font-black text-yellow-200">
+                  -{bodyLengthMm}
+                </span>
+                <X className="w-3.5 h-3.5 ml-0.5 text-yellow-100 shrink-0" />
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 leading-none">
+                <span className="text-[11px] font-extrabold tracking-tight">
+                  扣机身
+                </span>
+                <span className="font-mono text-xs font-black text-amber-300">
+                  -{bodyLengthMm}
+                </span>
+              </span>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* 左下角极简单位说明角标 */}
       {hideUnitMm && (
